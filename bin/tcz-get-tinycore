@@ -1,0 +1,82 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Download the official Tiny Core kernel (vmlinuz) and root
+# filesystem (core.gz) of one release, for tcz-qemu.
+#
+# BASES is one argument: Tiny Core's mirrors, separated by spaces, in
+# the order to try them (tcz.mk's TC_BASES: TC_MIRRORS, the HTTPS
+# mirrors, then Tiny Core's own site over plain HTTP only with
+# TC_HTTP=yes). Each base holds Tiny Core's tree:
+#
+#   BASE/17.x/x86/release/distribution_files/vmlinuz
+#   BASE/17.x/x86/archive/17.1/distribution_files/vmlinuz
+#
+# Tiny Core keeps the current release of a series in release/ and
+# moves older ones to archive/<release>/ when the next comes out. So
+# for each base this tries release/, then archive/RELEASE/, and
+# accepts a file only if it has the sha256 you pinned (tcz-fetch
+# does the trying, with every candidate URL). Once 17.2 is out,
+# release/ holds 17.2: its hash won't match, and the archived 17.1 is
+# used instead. The pin is what makes "17.1" mean the same files
+# forever, whichever mirror served them: a mirror can fail to serve
+# the pinned bytes, but not change them.
+#
+# Tiny Core publishes md5 sums (vmlinuz.md5.txt), not sha256 or
+# signatures. The pinned sha256 was computed from a download whose
+# md5 matched Tiny Core's; it protects against a later change, not
+# against a first download that was already tampered with.
+#
+# Only 32-bit x86 is supported: x86_64 names its files vmlinuz64
+# and corepure64.gz, and tcz-qemu runs qemu-system-i386.
+#
+# usage: tcz-get-tinycore RELEASE ARCH DEST_DIR KERNEL_SHA256 CORE_SHA256 BASES
+#   example: tcz-get-tinycore 17.1 x86 cache/tinycore-17.1-x86 ca30... 59b6... \
+#              "https://distro.ibiblio.org/tinycorelinux https://mirrors.dotsrc.org/tinycorelinux"
+##################################################################
+
+set -eu
+PROG='tcz-get-tinycore'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+# get FILE SHA256: into DEST_DIR, from the first URL that gives the
+# pinned bytes: each base's release/, then its archive/.
+get()
+{
+  file=$1
+  sha256=$2
+  set --
+  for base in $bases; do
+    base=${base%/}/$series/$arch
+    set -- "$@" "$base/release/distribution_files/$file" \
+      "$base/archive/$release/distribution_files/$file"
+  done
+  first=$1
+  shift
+  "$KIT_DIR/bin/tcz-fetch" "$first" "$dest_dir/$file" "$sha256" "$@" \
+    || die "no copy of $file with sha256 $sha256 on the mirrors, in release/ or
+archive/$release/. If you changed TC_RELEASE, also set TC_KERNEL_SHA256 and
+TC_CORE_SHA256 for it (download both files, compare their md5 with Tiny
+Core's .md5.txt, then pin their sha256)."
+}
+
+[ $# -eq 6 ] || die "usage: tcz-get-tinycore RELEASE ARCH DEST_DIR KERNEL_SHA256 CORE_SHA256 BASES"
+release=$1
+arch=$2
+dest_dir=$3
+kernel_sha256=$4
+core_sha256=$5
+bases=$6
+need sha256sum coreutils
+[ "$arch" = x86 ] || die "only ARCH=x86 is supported, not '$arch'."
+[ -n "$bases" ] || die "BASES is empty: no mirror to download from (TC_MIRRORS, TC_HTTP)."
+
+# 17.1 -> 17.x
+series=${release%%.*}.x
+mkdir -p "$dest_dir"
+get vmlinuz "$kernel_sha256"
+get core.gz "$core_sha256"

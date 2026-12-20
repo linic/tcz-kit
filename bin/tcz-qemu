@@ -1,0 +1,845 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Boot the official Tiny Core kernel and core.gz in QEMU, on an
+# emulated CPU, with DISK_DIR as its first disk (/dev/sda).
+#
+#   tcz-qemu test ...    no screen, nothing interactive: Tiny Core
+#                        boots, runs DISK_DIR/run.sh as user tc,
+#                        powers off. Prints what run.sh printed and
+#                        exits with its status (124 on timeout).
+#                        With ARTIFACTS_DIR, copies there the files
+#                        the test left in /mnt/sda/artifacts/
+#                        ($TCZ_ARTIFACTS), and on a timeout, a picture
+#                        of the emulated screen.
+#   tcz-qemu shell ...   an interactive Tiny Core in this terminal,
+#                        with the disk mounted at /mnt/sda. Leave
+#                        with "sudo poweroff" (or Ctrl-a then x).
+#
+# How, step by step (qemu-test's docs/LEARN-QEMU.md explains each
+# idea in more depth, with the commands typed by hand):
+#
+#   1. DISK_DIR becomes an ext2 disk image. "mke2fs -d DIR" fills
+#      the new filesystem with DIR's files: no mount, no root.
+#   2. An initramfs overlay adds our files to Tiny Core: core.gz
+#      is a gzip-compressed cpio archive, Linux accepts several of
+#      them one after the other, and a later file replaces an
+#      earlier one. So "cat core.gz overlay.gz" boots Tiny Core
+#      with our /opt/bootlocal.sh (guest/bootlocal.sh), which
+#      Tiny Core runs as root at the end of the boot. For "shell",
+#      the overlay also replaces /etc/inittab (guest/inittab-serial)
+#      to get a login on the serial port, which QEMU connects to
+#      this terminal.
+#   3. QEMU boots the kernel directly (-kernel, -initrd, -append),
+#      like a boot loader would, with no CD image.
+#   4. For "test", once QEMU has exited, debugfs reads output.txt
+#      straight out of the disk image, and copies the artifacts/
+#      directory out ("rdump"): screenshots, logs, any file the test
+#      wants you to see. Whatever the result: a failed test's files
+#      are the ones you need.
+#   5. QEMU's monitor, the console that controls it, is on two named
+#      pipes (-monitor pipe:), which a shell can write commands to,
+#      with no socat. When the test runs past its timeout, the
+#      monitor's "screendump" writes what the emulated screen shows
+#      (Xvesa's picture, or the text console) to
+#      ARTIFACTS_DIR/qemu-timeout.png, then "quit" stops QEMU. A hung
+#      program can't take its own screenshot; this works from
+#      outside.
+#
+#   6. With TCZ_QEMU_RECORD=DIR (QEMU_RECORD in config.mk), the
+#      same monitor takes a picture of the screen TCZ_QEMU_RECORD_FPS
+#      times a second while the test runs: a video of it, frame by
+#      frame, which tcz-video turns into an MP4 (record, below).
+#
+#   7. The guest can ask for keys to be typed on its keyboard, as a
+#      person would, and for pictures of its screen: a second serial
+#      port (COM2, the guest's /dev/ttyS1) is on two more named pipes
+#      (-serial pipe:), and a loop here reads the guest's requests on
+#      it, one a line, types each with the monitor's "sendkey" and
+#      answers "ok" when it's done (keys, below). guest/tcz-keys.sh
+#      has the guest's side: tcz_keys, tcz_type, tcz_screendump. The
+#      keys reach whatever has the keyboard: the text console's tty1,
+#      a program on the framebuffer, X. They're typed through a
+#      second monitor, QEMU's QMP (JSON, one answer a line), whose
+#      answer says whether QEMU knew the key: a name it doesn't know
+#      fails the request instead of typing nothing.
+#
+#   8. With NETWORK=peers, this machine is one of several guests
+#      (tcz-qemu-peers boots them) on one emulated Ethernet: QEMU's
+#      socket network over UDP multicast on this host's loopback
+#      (127.0.0.1), a hub that every guest's card sends to and hears
+#      from. Guest N gets its own MAC address and, from
+#      guest/bootlocal.sh, 10.0.50.N (fd50::N with IPv6); the guest's
+#      test can wait for the others at a named point (peers-wait,
+#      below).
+#
+# TCZ_QEMU_BOOTCODES (QEMU_BOOTCODES in config.mk): more Tiny Core
+# boot codes, added to the kernel's command line after the kit's, in
+# both modes. "vga=788" boots with an 800x600, 16-bit VESA framebuffer
+# (/dev/fb0, the text console drawn on it), for a program that draws
+# on the console instead of X. QEMU's own loader reads vga= from the
+# command line, as a boot loader would (docs/testing-in-qemu.md, "The
+# console").
+#
+# Why the official kernel: it has a serial console (boot messages
+# reach this terminal), the IDE driver for QEMU's disk, and the
+# e1000 network driver for NETWORK=user. It needs about 80 MB of
+# RAM to unpack its 14 MB core.gz.
+#
+# Always -accel tcg (software emulation): with KVM the host CPU
+# would run SSE instructions whatever -cpu says. With tcg, QEMU's
+# 486 and pentium2 refuse them like the real CPUs (qemu-test's
+# docs/CPU-MODELS.md has the measurements). The 486 model still runs
+# rdtsc, cpuid, MMX, the long nop and fisttp, which a real 486
+# doesn't: tcz-scan-sse covers those.
+#
+# The test's serial console goes to SERIAL_LOG when it's given (tcz.mk
+# gives build/qemu-serial.log), else to a temporary file; either way
+# its path is printed first, so "tail -f" follows a long test.
+#
+# usage: tcz-qemu test  KERNEL INITRD CPU RAM_MB DISK_DIR NETWORK TIMEOUT_SECONDS [SERIAL_LOG [ARTIFACTS_DIR]]
+#        tcz-qemu shell KERNEL INITRD CPU RAM_MB DISK_DIR NETWORK
+#   NETWORK: none, or user for an emulated e1000 network card behind
+#   QEMU's built-in NAT: the guest can reach the internet through
+#   the host (tce-load -w works), nothing can connect to it; or, in
+#   test mode, peers (8, above), which tcz-qemu-peers sets with
+#   TCZ_QEMU_PEER (this guest's number, from 1), TCZ_QEMU_PEERS (how
+#   many), TCZ_QEMU_PEERS_NET (the multicast GROUP:PORT) and
+#   TCZ_QEMU_PEERS_DIR (a directory all the guests' tcz-qemu share).
+##################################################################
+
+set -eu
+PROG='tcz-qemu'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+# make_disk DIR IMAGE
+# A plain ext2 filesystem, no partition table: /dev/sda in Tiny
+# Core, not /dev/sda1. Sized at the directory's size plus 50%, at
+# least 16 MB.
+make_disk()
+{
+  used_mb=$(du -sm "$1" | cut -f 1)
+  size_mb=$((used_mb + used_mb / 2 + 16))
+  # -q quiet, -t ext2, -L label, -d copy this directory in.
+  mke2fs -q -t ext2 -L tcz-kit -d "$1" "$2" "${size_mb}M" > /dev/null
+}
+
+# make_overlay MODE OUTPUT.gz
+make_overlay()
+{
+  overlay_root=$work/overlay
+  mkdir -p "$overlay_root/opt"
+  cp "$KIT_DIR/guest/bootlocal.sh" "$overlay_root/opt/bootlocal.sh"
+  chmod 755 "$overlay_root/opt/bootlocal.sh"
+  if [ "$1" = shell ]; then
+    mkdir -p "$overlay_root/etc"
+    cp "$KIT_DIR/guest/inittab-serial" "$overlay_root/etc/inittab"
+    chmod 644 "$overlay_root/etc/inittab"
+  fi
+  # cpio options: -o create an archive from the names on stdin,
+  # -H newc the format the kernel reads, -R 0:0 files belong to
+  # root whoever runs this. Names are relative, like in core.gz.
+  (cd "$overlay_root" && find opt etc 2> /dev/null | cpio -o -H newc -R 0:0 --quiet | gzip -9) > "$2"
+}
+
+main()
+{
+  [ $# -ge 1 ] || die "usage: tcz-qemu test|shell ..."
+  mode=$1
+  case $mode in
+    # An if, not "[ ] && [ ] || die": shellcheck (0.9.0, Ubuntu 24.04's)
+    # flags that form (SC2015), which fails make lint.
+    test)
+      if [ $# -lt 8 ] || [ $# -gt 10 ]; then
+        die "usage: tcz-qemu test KERNEL INITRD CPU RAM_MB DISK_DIR NETWORK TIMEOUT_SECONDS [SERIAL_LOG [ARTIFACTS_DIR]]"
+      fi ;;
+    shell) [ $# -eq 7 ] || die "usage: tcz-qemu shell KERNEL INITRD CPU RAM_MB DISK_DIR NETWORK" ;;
+    *) die "the first argument must be test or shell, not '$mode'." ;;
+  esac
+  kernel=$2
+  initrd=$3
+  cpu=$4
+  ram_mb=$5
+  disk_dir=$6
+  network=$7
+  timeout_seconds=${8:-}
+  serial_log=${9:-}
+  artifacts_dir=${10:-}
+  need qemu-system-i386 qemu-system-x86
+  need mke2fs e2fsprogs
+  need debugfs e2fsprogs
+  need cpio cpio
+  # The caller knows where these come from, and says so first; this
+  # is the last check.
+  for f in "$kernel" "$initrd"; do
+    [ -f "$f" ] || die "$f is missing."
+  done
+  [ -d "$disk_dir" ] || die "$disk_dir is not a directory."
+
+  # The boot codes (above). console= is the kit's: the test's output
+  # reaches this host through the serial console, ttyS0, last.
+  bootcodes=${TCZ_QEMU_BOOTCODES:-}
+  for code in $bootcodes; do
+    case $code in
+      console=* | tcz_test | tcz_keys | tcz_peer=* | tcz_peers=* | nodhcp) die "QEMU_BOOTCODES can't set '$code': the kit's own boot codes are console=tty0 console=ttyS0 (the serial log), tcz_test, tcz_keys, and for peers nodhcp, tcz_peer= and tcz_peers=." ;;
+    esac
+  done
+  [ -z "$bootcodes" ] || say "more boot codes (QEMU_BOOTCODES): $bootcodes"
+
+  work=$(mktemp -d)
+  # QEMU writes its process ID there (-pidfile): stop it if this
+  # script stops first (Ctrl-C), before its disk image is deleted.
+  trap 'stop_qemu; record_stop; keys_stop; rm -rf "$work"' EXIT
+  trap 'exit 130' INT TERM
+  make_disk "$disk_dir" "$work/disk.img"
+  make_overlay "$mode" "$work/overlay.gz"
+  cat "$initrd" "$work/overlay.gz" > "$work/initrd.gz"
+
+  # The QEMU options, built in "set --" (the POSIX shell's array):
+  #   -accel tcg     emulate the CPU in software (see above)
+  #   -cpu           which CPU (qemu-system-i386 -cpu help)
+  #   -m             RAM in MB
+  #   -kernel, -initrd, -append
+  #                  boot Linux directly. -append is the kernel
+  #                  command line; norestore and noswap are Tiny
+  #                  Core boot codes: don't look for saved settings
+  #                  or a swap partition on our disk.
+  #   -drive         the image as the first IDE disk (/dev/sda)
+  #   -no-reboot     if the guest reboots (a kernel panic does),
+  #                  stop QEMU instead of booting again forever
+  set -- \
+    -accel tcg \
+    -cpu "$cpu" \
+    -m "$ram_mb" \
+    -kernel "$kernel" \
+    -initrd "$work/initrd.gz" \
+    -drive "file=$work/disk.img,format=raw,if=ide,index=0,media=disk" \
+    -no-reboot
+
+  case $network in
+    none) set -- "$@" -nic none ;;
+    # An Intel e1000 card (its driver is in core.gz) behind QEMU's
+    # user-mode NAT; the guest gets an address by DHCP.
+    user) set -- "$@" -nic user,model=e1000 ;;
+    peers) peers_check ;;
+    *) die "NETWORK must be none, user or peers, not '$network'." ;;
+  esac
+
+  # TCZ_QEMU_AUDIO_WAV=FILE (QEMU_AUDIO = wav in config.mk): an AC97
+  # sound card, and what the guest plays on it written to FILE on this
+  # machine, a WAV (QEMU's own format: 44100 Hz, 16-bit stereo, whatever
+  # the guest plays; it grows only while the guest plays). The official
+  # kernel's snd-intel8x0, in alsa-modules-KERNEL.tcz (alsa.tcz's tree),
+  # drives it, and udev loads it once the modules are there
+  # (tidepool-tcz). FILE is emptied first: a check reads this boot's.
+  if [ -n "${TCZ_QEMU_AUDIO_WAV:-}" ]; then
+    case $TCZ_QEMU_AUDIO_WAV in
+      *,*) die "TCZ_QEMU_AUDIO_WAV '$TCZ_QEMU_AUDIO_WAV': QEMU's options can't take a comma in a path." ;;
+    esac
+    mkdir -p "$(dirname "$TCZ_QEMU_AUDIO_WAV")"
+    rm -f "$TCZ_QEMU_AUDIO_WAV"
+    say "sound: AC97, written to $TCZ_QEMU_AUDIO_WAV"
+    set -- "$@" -audiodev "wav,id=snd0,path=$TCZ_QEMU_AUDIO_WAV" -device AC97,audiodev=snd0
+  fi
+
+  # TCZ_QEMU_EXTRA (QEMU_EXTRA in config.mk): more options, split on
+  # spaces, after the kit's: "-icount shift=2" ties the guest's clock
+  # to the instructions it runs (2^2 ns each, 250 million a second), so
+  # a program's own timing reads as a CPU of that speed (1991-tcz).
+  # Not -accel: the kit's tests always emulate (see above).
+  if [ -n "${TCZ_QEMU_EXTRA:-}" ]; then
+    case " $TCZ_QEMU_EXTRA " in
+      *" -accel "* | *" -enable-kvm "*) die "QEMU_EXTRA can't change -accel: the tests always emulate the CPU (tcg)." ;;
+    esac
+    say "more QEMU options (QEMU_EXTRA): $TCZ_QEMU_EXTRA"
+    # shellcheck disable=SC2086 # split on spaces, on purpose
+    set -- "$@" $TCZ_QEMU_EXTRA
+  fi
+
+  if [ "$network" = peers ]; then
+    [ "$mode" = test ] || die "NETWORK=peers is for tcz-qemu test (tcz-qemu-peers), not shell."
+    # The emulated Ethernet (8, above): an e1000 card on QEMU's socket
+    # network, UDP multicast to GROUP:PORT. localaddr=127.0.0.1: the
+    # frames go out on this host's loopback only, never on its LAN.
+    # mac: each guest its own (52:54:00 is QEMU's prefix), or Linux
+    # would take a peer's frames for its own.
+    set -- "$@" -nic "socket,mcast=$TCZ_QEMU_PEERS_NET,localaddr=127.0.0.1,model=e1000,mac=$(printf '52:54:00:50:00:%02x' "$peer")"
+    # nodhcp: Tiny Core boot code, no DHCP client at boot (there's no
+    # server on this network); tcz_peer, tcz_peers: ours, for
+    # bootlocal.sh and run.sh (this guest's address, the others').
+    bootcodes="${bootcodes:+$bootcodes }nodhcp tcz_peer=$peer tcz_peers=$peers"
+    say "peer $peer of $peers, on the emulated Ethernet $TCZ_QEMU_PEERS_NET (10.0.50.$peer)"
+  fi
+
+  if [ "$mode" = shell ]; then
+    # -nographic: no window; -serial mon:stdio: this terminal is the
+    # serial port, shared with QEMU's monitor (Ctrl-a c switches,
+    # Ctrl-a x quits). console=ttyS0 last: it becomes /dev/console.
+    say "booting $(basename "$kernel") on '$cpu' with $ram_mb MB; disk at /mnt/sda"
+    say "leave with: sudo poweroff (or Ctrl-a then x)"
+    qemu-system-i386 "$@" -nographic -serial mon:stdio \
+      -append "console=tty0 console=ttyS0 norestore noswap${bootcodes:+ $bootcodes}"
+    return
+  fi
+
+  # Test mode:
+  #   tcz_test       not a Tiny Core boot code: guest/bootlocal.sh
+  #                  looks for it to know it must run run.sh
+  #   quiet          fewer kernel messages
+  #   -display none  no window. The emulated graphics card still
+  #                  draws, so screendump works.
+  #   -serial stdio  the serial port goes to the serial log, kept for
+  #                  when something goes wrong before run.sh
+  #   -monitor pipe: the monitor on monitor.in and monitor.out, named
+  #                  pipes that QEMU opens for reading and writing,
+  #                  so it never waits for us to open them
+  #   -serial pipe:  a second serial port (COM2, the guest's
+  #                  /dev/ttyS1) on keys.in and keys.out, the same
+  #                  way: the guest's requests for keys (7, above)
+  #   -qmp pipe:     a second monitor, QMP (JSON), on qmp.in and
+  #                  qmp.out: the keys are typed there, one answer a
+  #                  line, so an unknown key name is an error we read
+  #   tcz_keys       not a Tiny Core boot code either: bootlocal.sh
+  #                  gives tc /dev/ttyS1, in raw mode, when it's there
+  #   -pidfile       its process ID, to stop it if it won't quit
+  say "booting $(basename "$kernel") on '$cpu' with $ram_mb MB (timeout ${timeout_seconds}s)..."
+  [ -n "$serial_log" ] || serial_log=$work/serial.log
+  mkdir -p "$(dirname "$serial_log")"
+  say "the serial console goes to $serial_log (tail -f it to follow the test)"
+  if [ -n "$artifacts_dir" ]; then
+    rm -rf "$artifacts_dir"
+    mkdir -p "$artifacts_dir"
+  fi
+  mkfifo "$work/monitor.in" "$work/monitor.out" "$work/keys.in" "$work/keys.out" "$work/qmp.in" "$work/qmp.out"
+  # Open for reading and writing too: a write then never blocks, even
+  # if QEMU has already exited.
+  exec 3<> "$work/monitor.in"
+  # QEMU answers every monitor command on monitor.out. A reader empties
+  # it, or the pipe would fill (64 KB, about a thousand answers: a
+  # recording or a long text typed) and QEMU wait for room. Opened
+  # read-write too, so the open never waits for QEMU.
+  exec 4<> "$work/monitor.out"
+  cat <&4 > /dev/null &
+  drain_pid=$!
+  record_check
+  (
+    status=0
+    qemu-system-i386 "$@" \
+      -append "quiet console=tty0 console=ttyS0 norestore noswap${bootcodes:+ $bootcodes} tcz_test tcz_keys" \
+      -display none -serial stdio -serial "pipe:$work/keys" -monitor "pipe:$work/monitor" \
+      -qmp "pipe:$work/qmp" -pidfile "$work/qemu.pid" > "$serial_log" 2>&1 || status=$?
+    echo "$status" > "$work/qemu.status"
+    # The other guests' peers-wait stop waiting for this one.
+    [ "$network" != peers ] || : > "$TCZ_QEMU_PEERS_DIR/ended.$peer"
+  ) &
+  keys_start
+  record_start
+  # The timeout, by the second, with the shell's own sleep: the
+  # coreutils timeout command would kill QEMU before the screendump.
+  waited=0
+  while [ ! -f "$work/qemu.status" ] && [ "$waited" -lt "$timeout_seconds" ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  timed_out=""
+  if [ ! -f "$work/qemu.status" ]; then
+    timed_out=yes
+    record_stop
+    keys_stop
+    screendump
+    echo quit >&3
+    waited=0
+    while [ ! -f "$work/qemu.status" ] && [ "$waited" -lt 10 ]; do
+      sleep 1
+      waited=$((waited + 1))
+    done
+  fi
+  stop_qemu
+  record_stop
+  keys_stop
+  wait
+  exec 3>&- 4>&-
+  record_finish
+
+  # debugfs (e2fsprogs) reads an ext2 image directly; -R runs one
+  # command. Only after QEMU has exited: before, the guest may not
+  # have written everything yet.
+  copy_artifacts
+
+  if [ -n "$timed_out" ]; then
+    say "timed out after ${timeout_seconds}s. The serial console's last lines (the test's output so far):"
+    tail -n 30 "$serial_log"
+    exit 124
+  fi
+
+  if ! debugfs -R "cat /output.txt" "$work/disk.img" > "$work/output.txt" 2> /dev/null \
+    || [ ! -s "$work/output.txt" ]; then
+    say "no output.txt on the disk: run.sh didn't run. The serial console's last lines:"
+    tail -n 30 "$serial_log"
+    exit 3
+  fi
+  cat "$work/output.txt"
+  # guest/bootlocal.sh writes "exit status: N" last, after stopping
+  # what the test left running; the last such line, in case.
+  status=$(sed -n 's/^exit status: \([0-9][0-9]*\)$/\1/p' "$work/output.txt" | tail -n 1)
+  if [ -z "$status" ]; then
+    say "output.txt has no \"exit status: N\" line: guest/bootlocal.sh didn't finish."
+    exit 3
+  fi
+  exit "$status"
+}
+
+# screendump: the emulated screen into ARTIFACTS_DIR/qemu-timeout.png,
+# through the monitor. QEMU writes PNG since 7.1, and PPM before; with
+# no PNG after 10 s, ask for PPM.
+screendump()
+{
+  [ -n "$artifacts_dir" ] || return 0
+  for format in png ppm; do
+    file=$artifacts_dir/qemu-timeout.$format
+    if [ "$format" = png ]; then
+      echo "screendump $file -f png" >&3
+    else
+      echo "screendump $file" >&3
+    fi
+    waited=0
+    while [ ! -s "$file" ] && [ "$waited" -lt 10 ]; do
+      sleep 1
+      waited=$((waited + 1))
+    done
+    if [ -s "$file" ]; then
+      # QEMU writes it in one go, but give it a moment to finish.
+      sleep 1
+      say "what the screen showed at the timeout: $file"
+      return 0
+    fi
+  done
+  say "no screendump: QEMU's monitor didn't write one."
+}
+
+# The recording (TCZ_QEMU_RECORD=DIR, TCZ_QEMU_RECORD_FPS,
+# TCZ_QEMU_RECORD_START; tcz.mk's QEMU_RECORD, QEMU_RECORD_FPS,
+# QEMU_RECORD_START). A loop in the background sends "screendump
+# DIR/frame-NNNNNN.png -f png" to the monitor every 1/FPS s, and notes
+# when it sent each one and how long the serial log was then. After the
+# test, DIR holds:
+#
+#   frame-NNNNNN.png  the screen, as QEMU's graphics card showed it: the
+#                     text console (720x400), or X once it runs
+#   frames.txt        "SECONDS FILE" a line, SECONDS since the first
+#                     frame, for each frame QEMU wrote
+#   chapters.txt      "SECONDS TITLE" a line: each line of the serial
+#                     log that starts with "== " (guest/run.sh's
+#                     sections, the test's own), at the first frame
+#                     taken after it was written. The section the
+#                     first frame is in starts at 0.
+#
+# The time is the host's, when the command was sent; QEMU takes the
+# picture as soon as its main loop reads it. A slow host takes fewer
+# than FPS a second: frames.txt has the real times, and tcz-video
+# shows each frame for as long as it was on the screen. With START, the
+# loop waits until the serial log holds that text (fixed, not a
+# pattern) before the first picture.
+#
+# QEMU answers each command on monitor.out: main's reader empties it
+# (thousands of screendumps would fill the pipe).
+
+# record_check: the settings, before QEMU starts.
+record_check()
+{
+  record_dir=${TCZ_QEMU_RECORD:-}
+  record_pid=""
+  [ -n "$record_dir" ] || return 0
+  record_fps=${TCZ_QEMU_RECORD_FPS:-8}
+  case $record_fps in
+    '' | *[!0-9]* | 0) die "QEMU_RECORD_FPS must be a whole number of frames a second, 1 or more, not '$record_fps'." ;;
+  esac
+  case $record_dir in
+    *' '*) die "QEMU_RECORD '$record_dir': QEMU's monitor can't take a space in a path." ;;
+  esac
+  # GNU date's %N (nanoseconds): busybox's has none, and prints "N".
+  case $(date +%N) in
+    *[!0-9]*) die "QEMU_RECORD needs a date that knows +%N (GNU coreutils')." ;;
+  esac
+  rm -rf "$record_dir"
+  mkdir -p "$record_dir"
+  record_dir=$(cd "$record_dir" && pwd)
+  record_interval=$(awk -v fps="$record_fps" 'BEGIN { printf "%.3f", 1 / fps }')
+  if [ -n "${TCZ_QEMU_RECORD_START:-}" ]; then
+    say "recording the screen at $record_fps a second into $record_dir, from \"$TCZ_QEMU_RECORD_START\" in the serial log"
+  else
+    say "recording the screen at $record_fps a second into $record_dir"
+  fi
+}
+
+# record_start: the loop, in the background, once QEMU is starting.
+record_start()
+{
+  [ -n "$record_dir" ] || return 0
+  (
+    if [ -n "${TCZ_QEMU_RECORD_START:-}" ]; then
+      while ! grep -qF -- "$TCZ_QEMU_RECORD_START" "$serial_log" 2> /dev/null; do
+        [ ! -f "$work/qemu.status" ] || exit 0
+        sleep "$record_interval"
+      done
+    fi
+    frame=0
+    while [ ! -f "$work/qemu.status" ]; do
+      frame=$((frame + 1))
+      file=$(printf 'frame-%06d.png' "$frame")
+      # The serial log's length first: a line written before the
+      # picture is taken belongs to it.
+      length=$(wc -c < "$serial_log" 2> /dev/null || echo 0)
+      echo "screendump $record_dir/$file -f png" >&3
+      echo "$(date +%s.%N) $file $length" >> "$work/frames.raw"
+      sleep "$record_interval"
+    done
+  ) &
+  record_pid=$!
+}
+
+# record_stop: the loop stopped, and the monitor's reader.
+record_stop()
+{
+  for pid in ${record_pid:-} ${drain_pid:-}; do
+    kill "$pid" 2> /dev/null || true
+  done
+  record_pid=""
+  drain_pid=""
+}
+
+# record_finish: frames.txt and chapters.txt, after QEMU has exited.
+record_finish()
+{
+  [ -n "$record_dir" ] || return 0
+  : > "$record_dir/frames.raw"
+  if [ -f "$work/frames.raw" ]; then
+    # Only the frames QEMU wrote (not the last one, if it was quitting).
+    while read -r seconds file length; do
+      [ ! -s "$record_dir/$file" ] || echo "$seconds $file $length"
+    done < "$work/frames.raw" > "$record_dir/frames.raw"
+  fi
+  : > "$record_dir/frames.txt"
+  : > "$record_dir/chapters.txt"
+  # LC_ALL=C: length() in bytes, as wc -c counts. Not with no frame:
+  # awk would read the serial log as the frames (FNR == NR).
+  [ ! -s "$record_dir/frames.raw" ] || LC_ALL=C awk '
+    FNR == NR { n++; time[n] = $1; file[n] = $2; length_at[n] = $3; next }
+    {
+      end += length($0) + 1
+      line = $0
+      sub(/\r+$/, "", line)
+      if (line !~ /^== /) next
+      title = substr(line, 4)
+      # Written before the first frame: the section it is in, from 0.
+      if (end <= length_at[1]) { before = title; next }
+      for (i = 1; i <= n && length_at[i] < end; i++) ;
+      if (i > n) next
+      if (before != "") { printf "%.3f %s\n", 0, before > chapters; before = "" }
+      printf "%.3f %s\n", time[i] - time[1], title > chapters
+    }
+    END {
+      if (before != "") printf "%.3f %s\n", 0, before > chapters
+      for (i = 1; i <= n; i++) printf "%.3f %s\n", time[i] - time[1], file[i] > frames
+    }
+  ' frames="$record_dir/frames.txt" chapters="$record_dir/chapters.txt" \
+    "$record_dir/frames.raw" "$serial_log"
+  rm -f "$record_dir/frames.raw"
+  say "the recording: $record_dir ($(wc -l < "$record_dir/frames.txt") frames, $(wc -l < "$record_dir/chapters.txt") chapters); tcz-video makes it an MP4"
+}
+
+# The keys (7, above): the guest's requests on its /dev/ttyS1, which
+# QEMU writes to keys.out, one a line, and the answers on keys.in, a
+# line each, which the guest reads on the same port. guest/tcz-keys.sh
+# writes the requests and waits for the answers:
+#
+#   key NAME[:HOLD]  press the key, or keys joined by "-" (ctrl-alt-f2,
+#                    shift-a) or "+" (Control+c), HOLD milliseconds
+#                    (100 by default, QEMU's own), then let go. NAME
+#                    is QEMU's (its QKeyCode list: ret, esc, spc, tab,
+#                    backspace, up, f1, a, 1, minus...), or X's keysym
+#                    name for it from lib/keys.tsv (Return, Escape,
+#                    Control+c), or a key code, 0x1c
+#   text TEXT        each character of TEXT as its key on a US
+#                    keyboard, with shift where it takes one ("A" is
+#                    shift-a, ">" shift-dot); a tab is tab
+#   screendump NAME  the emulated screen, as the graphics card shows it
+#                    (text console, framebuffer or X), into
+#                    ARTIFACTS_DIR/NAME.png (NAME: letters, digits,
+#                    ".", "_" and "-")
+#   peers-wait NAME  (NETWORK=peers) answers once every guest has
+#                    asked for the same NAME: a meeting point, so each
+#                    guest's test starts a step when the others are
+#                    ready for it. "error: ..." if a guest ended first
+#
+# Each key goes to QEMU's QMP monitor as a send-key command, and its
+# answer is read: {"return": {}}, or {"error": ...} for a name QEMU
+# doesn't know, which fails the request with QEMU's words and types
+# nothing more of it. Each key is held HOLD ms and followed by 100 ms
+# with no key, from this machine's clock: about 5 keys a second. The
+# answer is "ok" once the last key is let go and that pause is over,
+# or "error: WHY".
+
+# keys_start: the QMP handshake, then the loop, in the background,
+# once QEMU is starting.
+keys_start()
+{
+  exec 5<> "$work/keys.out" 6<> "$work/keys.in" 7<> "$work/qmp.in" 9<> "$work/qmp.out"
+  (
+    # QMP greets first, then takes commands once told which
+    # capabilities to use (none): qmp_capabilities.
+    IFS= read -r _ <&9
+    echo '{"execute": "qmp_capabilities"}' >&7
+    qmp_answer > /dev/null
+    while IFS= read -r request <&5; do
+      # A guest that writes CR LF (a tty not in raw mode).
+      request=$(printf '%s' "$request" | tr -d '\r')
+      # Never a failure: set -e would end the loop, and the guest would
+      # wait for an answer that never comes.
+      answer=$(keys_request "$request") || answer="error: '$request' failed on the host"
+      printf '%s\n' "$answer" >&6
+    done
+  ) &
+  keys_pid=$!
+}
+
+# keys_stop: the loop stopped.
+keys_stop()
+{
+  [ -z "${keys_pid:-}" ] || kill "$keys_pid" 2> /dev/null || true
+  keys_pid=""
+}
+
+# qmp_answer: the next answer on QMP, a line; events (QEMU tells of a
+# reset, a shutdown: {"event": ...}) are skipped. Prints nothing and
+# returns 0 for {"return": ...}, prints QEMU's description and returns
+# 1 for {"error": ...}.
+qmp_answer()
+{
+  while IFS= read -r qmp_line <&9; do
+    case $qmp_line in
+      '{"return"'*) return 0 ;;
+      '{"error"'*)
+        printf '%s\n' "$qmp_line" | sed -n 's/.*"desc": *"\(.*\)"[^"]*$/\1/p'
+        return 1
+        ;;
+    esac
+  done
+  echo "no answer from QMP"
+  return 1
+}
+
+# key_codes NAME: NAME as QMP's list of keys, a JSON array: X's names
+# turned into QEMU's (lib/keys.tsv), "+" or "-" between keys, Shift,
+# Control (Ctrl) and Alt before a "+" as shift, ctrl and alt. Prints
+# "error: WHY" and returns 1 for a name that can't be one.
+key_codes()
+{
+  case $1 in
+    ?*+?*) parts=$(printf '%s\n' "$1" | tr '+' ' ') ;;
+    *) parts=$(printf '%s\n' "$1" | tr '-' ' ') ;;
+  esac
+  codes=""
+  for part in $parts; do
+    case $part in
+      Shift) part="shift" ;;
+      Control | Ctrl) part=ctrl ;;
+      Alt) part=alt ;;
+    esac
+    # X's name for the key, from the table (KEYSYM QEMU a line).
+    qemu=$(awk -v name="$part" '$1 !~ /^#/ && $1 == name { print $2; exit }' "$KIT_DIR/lib/keys.tsv")
+    [ -z "$qemu" ] || part=$qemu
+    case $part in
+      0x[0-9a-f]*)
+        case ${part#0x} in
+          *[!0-9a-f]*) echo "error: '$part' isn't a key code (0x1c)"; return 1 ;;
+        esac
+        code="{\"type\": \"number\", \"data\": $((part))}"
+        ;;
+      *[!a-z0-9_]* | '')
+        echo "error: '$part' (in '$1') isn't a QEMU key name (ret, esc, a, shift-a, ctrl-alt-f2...) nor X's in lib/keys.tsv (Return, Escape, Control+c)"
+        return 1
+        ;;
+      *) code="{\"type\": \"qcode\", \"data\": \"$part\"}" ;;
+    esac
+    codes="${codes:+$codes, }$code"
+  done
+  [ -n "$codes" ] || { echo "error: no key in '$1'"; return 1; }
+  printf '[%s]\n' "$codes"
+}
+
+# keys_send NAME HOLD: one send-key, its answer, then the wait.
+# Prints "error: WHY" and returns 1 when QEMU refused it.
+keys_send()
+{
+  codes=$(key_codes "$1") || { echo "$codes"; return 1; }
+  echo "{\"execute\": \"send-key\", \"arguments\": {\"keys\": $codes, \"hold-time\": $2}}" >&7
+  if ! why=$(qmp_answer); then
+    echo "error: QEMU didn't type '$1': $why"
+    return 1
+  fi
+  sleep "$(awk -v ms="$2" 'BEGIN { printf "%.3f", (ms + 100) / 1000 }')"
+}
+
+# keys_request REQUEST: does it, prints the answer.
+keys_request()
+{
+  kind=${1%% *}
+  argument=""
+  case $1 in
+    *' '*) argument=${1#* } ;;
+  esac
+  case $kind in
+    key)
+      name=${argument%%:*}
+      hold=100
+      case $argument in
+        *:*) hold=${argument#*:} ;;
+      esac
+      case $hold in
+        '' | *[!0-9]*) echo "error: the hold, '$hold', isn't a number of milliseconds"; return ;;
+      esac
+      keys_send "$name" "$hold" || return 0
+      echo ok
+      ;;
+    text)
+      # One key name a line; "?" and the character when no key types
+      # it. mawk, busybox's and GNU awk alike: substr, index, no
+      # regular expression.
+      names=$(printf '%s\n' "$argument" | awk '
+        BEGIN {
+          lower = "abcdefghijklmnopqrstuvwxyz0123456789"
+          upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+          # The characters typed with no shift, and with shift, each
+          # with its key in the list under it, in order.
+          plain = " -=[]\;'"'"'`,./\t"
+          split("spc minus equal bracket_left bracket_right backslash semicolon apostrophe grave_accent comma dot slash tab", plain_key, " ")
+          shifted = "!@#$%^&*()_+{}|:\"~<>?"
+          split("1 2 3 4 5 6 7 8 9 0 minus equal bracket_left bracket_right backslash semicolon apostrophe grave_accent comma dot slash", shifted_key, " ")
+        }
+        {
+          for (i = 1; i <= length($0); i++) {
+            c = substr($0, i, 1)
+            if (index(lower, c)) print c
+            else if (index(upper, c)) print "shift-" tolower(c)
+            else if (index(plain, c)) print plain_key[index(plain, c)]
+            else if (index(shifted, c)) print "shift-" shifted_key[index(shifted, c)]
+            else print "?" c
+          }
+        }')
+      case $names in
+        *'?'*) echo "error: no key on a US keyboard types a character of '$argument' (ASCII only): nothing was typed"; return ;;
+      esac
+      for name in $names; do
+        keys_send "$name" 100 || return 0
+      done
+      echo ok
+      ;;
+    screendump)
+      case $argument in
+        '' | *[!A-Za-z0-9._-]*) echo "error: '$argument' isn't a NAME of letters, digits, '.', '_' and '-'"; return ;;
+      esac
+      [ -n "$artifacts_dir" ] || { echo "error: no ARTIFACTS_DIR to write it to"; return; }
+      file=$artifacts_dir/$argument.png
+      rm -f "$file"
+      echo "screendump $file -f png" >&3
+      waited=0
+      while [ ! -s "$file" ] && [ "$waited" -lt 20 ]; do
+        sleep 0.5
+        waited=$((waited + 1))
+      done
+      if [ -s "$file" ]; then
+        # QEMU writes it in one go, but give it a moment to finish.
+        sleep 0.5
+        echo ok
+      else
+        echo "error: QEMU wrote no $argument.png in 10 s"
+      fi
+      ;;
+    peers-wait) peers_wait "$argument" ;;
+    *) echo "error: '$kind' isn't a request (key, text, screendump, peers-wait)" ;;
+  esac
+}
+
+# peers_check: NETWORK=peers's settings (8, above), from tcz-qemu-peers.
+peers_check()
+{
+  peer=${TCZ_QEMU_PEER:-}
+  peers=${TCZ_QEMU_PEERS:-}
+  case $peers in
+    '' | *[!0-9]*) die "NETWORK=peers needs TCZ_QEMU_PEERS, how many guests (tcz-qemu-peers sets it), not '$peers'." ;;
+  esac
+  case $peer in
+    '' | *[!0-9]*) die "NETWORK=peers needs TCZ_QEMU_PEER, this guest's number (tcz-qemu-peers sets it), not '$peer'." ;;
+  esac
+  if [ "$peers" -lt 2 ] || [ "$peers" -gt 200 ] || [ "$peer" -lt 1 ] || [ "$peer" -gt "$peers" ]; then
+    die "NETWORK=peers: guest $peer of $peers? 2 to 200 guests, numbered from 1."
+  fi
+  case ${TCZ_QEMU_PEERS_NET:-} in
+    2[23][0-9].*.*.*:[0-9]*) ;;
+    *) die "NETWORK=peers needs TCZ_QEMU_PEERS_NET, a multicast GROUP:PORT (239.255.1.2:21000), not '${TCZ_QEMU_PEERS_NET:-}'." ;;
+  esac
+  [ -d "${TCZ_QEMU_PEERS_DIR:-}" ] || die "NETWORK=peers needs TCZ_QEMU_PEERS_DIR, a directory the guests' tcz-qemu share."
+}
+
+# peers_wait NAME: this guest is at NAME (a file in the shared
+# directory); the answer once every guest is, or once one that isn't
+# has ended (its QEMU exited: its test failed, or finished without
+# coming here).
+peers_wait()
+{
+  case $1 in
+    '' | *[!A-Za-z0-9._-]*) echo "error: '$1' isn't a NAME of letters, digits, '.', '_' and '-'"; return ;;
+  esac
+  [ "$network" = peers ] || { echo "error: peers-wait: this test isn't one of several guests (make qemu-test-peers)"; return; }
+  : > "$TCZ_QEMU_PEERS_DIR/at.$1.$peer"
+  while :; do
+    here=0
+    other=1
+    while [ "$other" -le "$peers" ]; do
+      if [ -f "$TCZ_QEMU_PEERS_DIR/at.$1.$other" ]; then
+        here=$((here + 1))
+      elif [ -f "$TCZ_QEMU_PEERS_DIR/ended.$other" ]; then
+        echo "error: guest $other ended before reaching '$1'"
+        return
+      fi
+      other=$((other + 1))
+    done
+    [ "$here" -lt "$peers" ] || break
+    sleep 0.5
+  done
+  echo ok
+}
+
+# stop_qemu: if QEMU still runs, kill it.
+stop_qemu()
+{
+  if [ -f "$work/qemu.pid" ] && [ ! -f "$work/qemu.status" ]; then
+    kill -9 "$(cat "$work/qemu.pid")" 2> /dev/null || true
+  fi
+}
+
+# copy_artifacts: the disk's artifacts/ directory into ARTIFACTS_DIR.
+# debugfs warns that it can't give the files the guest's owner (tc,
+# uid 1001), and copies them anyway: they're yours. After a timeout,
+# the guest may not have written everything (guest/tcz-x.sh's
+# screenshots call sync for that).
+copy_artifacts()
+{
+  [ -n "$artifacts_dir" ] || return 0
+  debugfs -R "rdump /artifacts $work" "$work/disk.img" > /dev/null 2>&1 || true
+  if [ -d "$work/artifacts" ]; then
+    # cp -R DIR/. copies the contents, dot files included.
+    cp -R "$work/artifacts/." "$artifacts_dir/"
+  fi
+  count=$(find "$artifacts_dir" -type f | wc -l)
+  if [ "$count" -gt 0 ]; then
+    say "the test's files: $artifacts_dir ($count)"
+  fi
+}
+
+main "$@"

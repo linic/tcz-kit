@@ -1,0 +1,493 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Download, from Tiny Core's mirrors, every extension the package's
+# extensions depend on, directly or not, and copy them to DEST_DIR
+# next to the package's own .tcz files, so tce-load can load them
+# with no network (tcz-qemu's emulated machine has none).
+#
+# How tce-load finds dependencies: "tce-load -i DIR/gh.tcz" reads
+# DIR/gh.tcz.dep, loads each extension it names from DIR first,
+# reading their .dep files in turn, and stops with "X not found!"
+# if one is missing. So DEST_DIR needs every extension in the tree,
+# plus the .dep file of each one that has dependencies.
+#
+# The mirror helps: next to NAME.tcz.dep, it has NAME.tcz.tree, the
+# whole tree already resolved, indented by 3 spaces per level:
+#
+#   git.tcz
+#      curl.tcz
+#         ca-certificates.tcz
+#   ...
+#
+# An extension with no dependencies has neither file. Every
+# extension has NAME.tcz.md5.txt, which tce-load checks downloads
+# against, and so does this script. That md5 comes from the same
+# server: it catches broken downloads, the same protection tce-load
+# gives you, not a malicious mirror.
+#
+# MIRRORS is one argument: the mirrors' tcz directories, separated by
+# spaces, in the order to try them (tcz.mk's TCZ_BASES). Each
+# extension comes from the first that serves it with a matching
+# .md5.txt; one whose file doesn't match its .md5.txt is passed over,
+# and said so. Its .dep and .tree come from that same mirror, so the
+# files of one extension never mix two mirrors' copies (one may be a
+# sync behind the other).
+#
+# A mirror can be behind and still pass that check: on December 20,
+# 2026, four of the seven HTTPS mirrors served 17.x's openssl 3.5.2
+# and gnupg 2.1.9, each with its own matching .md5.txt, where Tiny
+# Core's own site had 3.5.9 and 2.5.24. So the versions are checked
+# against Tiny Core's own list too: --reference URL (tcz.mk passes
+# TCZ_REFERENCE, Tiny Core's own site's tcz directory) is where to
+# read md5.db.gz, the md5 of every extension in the tree. A mirror
+# whose .md5.txt says otherwise is passed over, and said so; a cached
+# copy that says otherwise is downloaded again. An extension the list
+# doesn't name is taken as the mirror has it. The list is read once a
+# run, over plain HTTP (the site has no HTTPS): it can only make the
+# script refuse a mirror, never accept bytes that don't match the
+# mirror's own .md5.txt. If it can't be read, the script says so and
+# goes on without it. --reference '' turns the check off; without the
+# option, TCZ_REFERENCE from the environment is used, so a package's
+# own call gets it from tcz.mk.
+#
+# Downloads are kept in CACHE_DIR: the second run needs no network.
+#
+# Kernel module extensions: a .dep names them NAME-KERNEL.tcz, and
+# tce-load puts the running kernel's release (uname -r) for KERNEL.
+# --kernel RELEASE does the same here (tcz.mk passes
+# TC_KERNEL_RELEASE, the release of the kernel qemu-test boots), so
+# alsa-modules-KERNEL.tcz is downloaded as
+# alsa-modules-6.18.35-tinycore.tcz. The .dep files copied keep KERNEL:
+# tce-load replaces it in the guest. The mirror's .tree files already
+# have a release in their names: its own kernel's (17.1's
+# 6.18.35-tinycore), whatever kernel boots. --tree-kernel RELEASE
+# names that release, and a tree's module extensions are named for
+# --kernel's release instead: on millicore, alsa.tcz's tree brings
+# alsa-modules-7.3.9-millicore.tcz, as tce-load (which reads .dep
+# files, not trees) would. Without --kernel, a KERNEL name stops the
+# script.
+#
+# Two kinds of extensions don't come from the mirror:
+#
+#   - Those already in DEST_DIR are taken as given: the package's own,
+#     which tcz.mk's qemu-disk step copies there first. That's how a
+#     package's extensions can depend on each other (foo-dev.tcz.dep
+#     naming foo.tcz). Their .dep file, next to them, says what else
+#     they need.
+#   - Those in a --local DIR: extensions you made, new or replacing
+#     the mirror's, such as another package's release/VERSION/
+#     directory (a game that needs libgl-xlib-tcz's libGL-xlib.tcz).
+#     Each is checked against its .md5.txt and copied
+#     with its .dep, which says what else it needs. The --local
+#     directories are searched in order, before the mirror.
+#
+# Either way, when a mirror extension's tree names one of them, it
+# isn't downloaded: the package's own or your local one is used.
+#
+# An extension that isn't on the mirror stops it, with the .dep files
+# that name it. When that's an official extension's .dep, it's a gap
+# in Tiny Core's packaging, and the error says how to draft a report.
+#
+# --no-tree copies the extensions the DEPFILEs name and none of their
+# dependencies: for tcz-scan-deps to check them (make tc-report).
+#
+# usage: tcz-get-deps [--local DIR]... [--kernel RELEASE [--tree-kernel RELEASE]] [--no-tree] [--reference URL] MIRRORS CACHE_DIR DEST_DIR DEPFILE...
+#   MIRRORS  the tcz directories, e.g.
+#            "https://distro.ibiblio.org/tinycorelinux/17.x/x86/tcz https://mirrors.dotsrc.org/tinycorelinux/17.x/x86/tcz"
+#   DEPFILE  the package's .tcz.dep files. Missing ones are skipped,
+#            so you can pass one for every extension.
+##################################################################
+
+set -eu
+PROG='tcz-get-deps'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+usage='usage: tcz-get-deps [--local DIR]... [--kernel RELEASE [--tree-kernel RELEASE]] [--no-tree] [--reference URL] MIRRORS CACHE_DIR DEST_DIR DEPFILE...'
+
+# reference_md5 NAME: Tiny Core's own md5 of NAME, from md5.db.gz
+# (read_reference), or nothing: no list, or NAME isn't in it.
+reference_md5()
+{
+  [ -s "$work/reference.md5" ] || return 0
+  awk -v n="$1" '$2 == n { print $1; exit }' "$work/reference.md5"
+}
+
+# read_reference: md5.db.gz from the reference, once, into
+# $work/reference.md5 ("MD5  NAME.tcz" lines). A failure is said once
+# and the check is skipped for this run.
+read_reference()
+{
+  [ -n "$reference" ] || return 0
+  if download "$reference/md5.db.gz" "$work/md5.db.gz" 2> /dev/null \
+    && gzip -dc "$work/md5.db.gz" > "$work/reference.md5" 2> /dev/null \
+    && grep -qE '^[0-9a-f]{32}  [^ ]+\.tcz$' "$work/reference.md5"; then
+    say "versions checked against $reference/md5.db.gz ($(wc -l < "$work/reference.md5") extensions)"
+  else
+    : > "$work/reference.md5"
+    say "warning: could not read $reference/md5.db.gz: the mirrors' versions aren't checked against Tiny Core's own (TC_REFERENCE)"
+  fi
+}
+
+# md5_in FILE: the md5 an .md5.txt file gives (its first word).
+md5_in()
+{
+  awk '{ print $1; exit }' "$1"
+}
+
+# fetch_extension NAME: NAME.tcz and NAME.tcz.md5.txt into the
+# cache, checked, from the first mirror that serves both and whose
+# files match. Downloads only what's missing or wrong. The mirror it
+# came from is written to the cache too (NAME.from), for its .dep and
+# .tree (from_of).
+fetch_extension()
+{
+  want=$(reference_md5 "$1")
+  if [ -f "$cache/$1.md5.txt" ] && [ -f "$cache/$1" ] \
+    && (cd "$cache" && md5sum -c "$1.md5.txt" > /dev/null 2>&1); then
+    if [ -z "$want" ] || [ "$(md5_in "$cache/$1.md5.txt")" = "$want" ]; then
+      return
+    fi
+    say "the cached $1 isn't Tiny Core's current one: downloading it again"
+  fi
+  served=no
+  behind=
+  for m in $mirrors; do
+    download "$m/$1.md5.txt" "$cache/$1.md5.txt" 2> /dev/null || continue
+    served=yes
+    if [ -n "$want" ] && [ "$(md5_in "$cache/$1.md5.txt")" != "$want" ]; then
+      say "passed over: $m has another $1 than Tiny Core's own site (md5 $(md5_in "$cache/$1.md5.txt"), not $want): behind, or ahead"
+      behind="$behind $m"
+      continue
+    fi
+    say "downloading $m/$1"
+    # The cached .dep and .tree, if any, came with the copy this one
+    # replaces, maybe from another mirror: get_from fetches them again,
+    # from this mirror, when they're needed.
+    rm -f "$cache/$1.dep" "$cache/$1.tree"
+    if ! download "$m/$1" "$cache/$1.part"; then
+      say "download failed: $m/$1"
+      continue
+    fi
+    mv "$cache/$1.part" "$cache/$1"
+    if (cd "$cache" && md5sum -c "$1.md5.txt" > /dev/null 2>&1); then
+      echo "$m" > "$cache/$1.from"
+      return
+    fi
+    say "passed over: $m/$1 doesn't match its .md5.txt there"
+  done
+  rm -f "$cache/$1" "$cache/$1.part" "$cache/$1.md5.txt"
+  [ "$served" = yes ] || not_found "$1"
+  if [ -n "$behind" ]; then
+    die "every mirror that serves $1 has another version than Tiny Core's own
+site (md5 $want):$behind. They may be a sync behind: try
+again later, set TC_MIRRORS to a mirror that's current, add Tiny Core's own
+site with TC_HTTP=yes, or take the mirrors' version with TC_REFERENCE= (empty)."
+  fi
+  die "no mirror served $1 matching its .md5.txt: broken downloads, or a mirror
+in the middle of a sync? Try again later, or set TC_MIRRORS to others."
+}
+
+# from_of NAME: the mirrors to take NAME's .dep and .tree from, in
+# order: the one NAME came from (NAME.from in the cache), alone when
+# known, every mirror otherwise.
+from_of()
+{
+  if [ -s "$cache/$1.from" ]; then
+    cat "$cache/$1.from"
+  else
+    for m in $mirrors; do echo "$m"; done
+  fi
+}
+
+# get_from NAME FILE: FILE (NAME.dep or NAME.tree) into the cache,
+# from NAME's mirror (from_of). Fails if none has it.
+get_from()
+{
+  for m in $(from_of "$1"); do
+    if download "$m/$2" "$cache/$2.part" 2> /dev/null; then
+      mv "$cache/$2.part" "$cache/$2"
+      return 0
+    fi
+  done
+  rm -f "$cache/$2.part"
+  return 1
+}
+
+# not_found NAME: stop, saying where NAME was looked for, which .dep
+# files name it, and what to do. The usual causes: another of your
+# packages makes it, and either it isn't built yet, or LOCAL_DEP_DIRS
+# doesn't name its release directory; or an official extension's .dep
+# names one the mirror doesn't have.
+not_found()
+{
+  message="$1 is on none of the mirrors (no $1.md5.txt on $mirrors)"
+  if [ -n "$locals" ]; then
+    dirs=$(printf '%s' "$locals" | tr '\n' ' ' | sed 's/ $//')
+    message="$message, nor in --local $dirs. Check its name against the mirror's info.lst; if another of your packages makes it, build that package first."
+  else
+    message="$message. Check its name against the mirror's info.lst; if another of your packages makes it, build that package and add its release directory to LOCAL_DEP_DIRS."
+  fi
+  parents=$(awk -v name="$1" '$1 == name { print $2 }' "$work/named-by" | sort -u)
+  if [ -n "$parents" ]; then
+    message="$message
+Named by the .dep of: $(printf '%s' "$parents" | tr '\n' ' ' | sed 's/ $//')"
+    official=$(printf '%s\n' "$parents" | grep -xF -f "$work/mirror" | sed 's/\.tcz$//' \
+      | tr '\n' ' ' | sed 's/ $//' || true)
+    if [ -n "$official" ]; then
+      message="$message
+That's the mirror's own .dep: a gap in Tiny Core's packaging. make tc-report REPORT_TCZ=\"$official\" writes a draft to send them. To use the extension anyway, load it without its .dep (IMAGE_TCZ, for a compile step) or replace it (writing-a-package.md, section 1)."
+    fi
+  fi
+  die "$message"
+}
+
+# tree_of NAME: prints NAME's tree (the mirror's NAME.tcz.tree), or
+# just NAME when it has no dependencies.
+tree_of()
+{
+  if [ ! -f "$cache/$1.tree" ]; then
+    if ! get_from "$1" "$1.tree"; then
+      echo "$1"
+      return
+    fi
+  fi
+  grep -v '^[[:space:]]*$' "$cache/$1.tree"
+}
+
+# local_dir_of NAME: the first --local directory that has NAME.
+local_dir_of()
+{
+  printf '%s' "$locals" | while read -r dir; do
+    if [ -f "$dir/$1" ]; then
+      echo "$dir"
+      break
+    fi
+  done
+}
+
+# copy_local NAME DIR: DIR/NAME, checked against DIR/NAME.md5.txt,
+# and DIR/NAME.dep if there is one, into DEST_DIR.
+copy_local()
+{
+  [ -f "$2/$1.md5.txt" ] || die "$2/$1 has no $1.md5.txt to check it against."
+  (cd "$2" && md5sum -c "$1.md5.txt" > /dev/null 2>&1) \
+    || die "$2/$1 doesn't match $1.md5.txt."
+  cp "$2/$1" "$dest/"
+  if [ -f "$2/$1.dep" ]; then
+    cp "$2/$1.dep" "$dest/"
+  fi
+  say "$1: copied from $2"
+}
+
+# with_kernel: stdin to stdout, each NAME-KERNEL.tcz named for
+# --kernel's release, as tce-load names it after uname -r, and each
+# NAME-TREE_KERNEL.tcz too (a mirror's .tree line) when --tree-kernel
+# names another release than --kernel.
+with_kernel()
+{
+  if [ -n "$kernel" ] && [ -n "$tree_kernel" ] && [ "$tree_kernel" != "$kernel" ]; then
+    # The release's dots, as a regular expression's literal dots.
+    tree_re=$(printf '%s' "$tree_kernel" | sed 's/[.]/[.]/g')
+    sed -e "s/-KERNEL\.tcz\$/-$kernel.tcz/" -e "s/-$tree_re\.tcz\$/-$kernel.tcz/"
+  elif [ -n "$kernel" ]; then
+    sed "s/-KERNEL\.tcz\$/-$kernel.tcz/"
+  else
+    cat
+  fi
+}
+
+# One directory per line: read back by local_dir_of.
+locals=""
+kernel=""
+tree_kernel=""
+notree=""
+reference=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --local)
+      [ $# -ge 2 ] || die "$usage"
+      [ -d "$2" ] || die "--local $2: no such directory. If it's another package's release directory (LOCAL_DEP_DIRS), build that package first."
+      locals="$locals$2
+"
+      shift 2 ;;
+    --kernel)
+      [ $# -ge 2 ] || die "$usage"
+      printf '%s\n' "$2" | grep -qE '^[A-Za-z0-9._+-]+$' || die "--kernel '$2': not a kernel release (uname -r)."
+      kernel=$2
+      shift 2 ;;
+    --tree-kernel)
+      [ $# -ge 2 ] || die "$usage"
+      printf '%s\n' "$2" | grep -qE '^[A-Za-z0-9._+-]+$' || die "--tree-kernel '$2': not a kernel release (uname -r)."
+      tree_kernel=$2
+      shift 2 ;;
+    --no-tree)
+      notree=yes
+      shift ;;
+    --reference)
+      [ $# -ge 2 ] || die "$usage"
+      reference=$2
+      reference_given=yes
+      shift 2 ;;
+    *) break ;;
+  esac
+done
+[ $# -ge 3 ] || die "$usage"
+mirrors=$1
+cache=$2
+dest=$3
+shift 3
+need md5sum coreutils
+[ -n "$mirrors" ] || die "MIRRORS is empty: no mirror to download from (TC_MIRRORS, TC_HTTP)."
+mkdir -p "$cache" "$dest"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+[ "${reference_given:-no}" = yes ] || reference=${TCZ_REFERENCE:-}
+reference=${reference%/}
+read_reference
+
+# Sort the dependencies one level at a time, starting with the
+# package's .dep files. Each is given (already in DEST_DIR), local (in
+# a --local directory) or from the mirror. Given and local ones are
+# "provided": their .dep files make the next level. A mirror one's
+# tree holds all of its dependencies at once; it's downloaded unless
+# the extension already appeared in another tree (whose lines below
+# it are its own tree), and every extension in it goes in the next
+# level too, so a local one replaces a mirror one wherever it is.
+# named-by has "NAME PARENT" for each .dep line and tree line seen,
+# for not_found. With --no-tree, there's one level.
+: > "$work/named-by"
+for depfile in "$@"; do
+  if [ -f "$depfile" ]; then
+    awk -v parent="$(basename "$depfile" .dep)" 'NF { print $1, parent }' "$depfile" >> "$work/named-by"
+    cat "$depfile"
+  fi
+done | with_kernel | sort -u > "$work/level"
+: > "$work/seen"
+: > "$work/local"
+: > "$work/mirror"
+: > "$work/intrees"
+mkdir "$work/trees"
+
+# resolve_levels: sorts out every name in $work/level, one level at a
+# time, as the comment above the first call says.
+resolve_levels()
+{
+  while [ -s "$work/level" ]; do
+    : > "$work/next"
+    while read -r name; do
+      [ -n "$name" ] || continue
+      if grep -qxF "$name" "$work/seen"; then
+        continue
+      fi
+      echo "$name" >> "$work/seen"
+      dir=$(local_dir_of "$name")
+      if [ -f "$dest/$name" ]; then
+        say "$name is already in $dest: taken as given"
+      elif [ -n "$dir" ]; then
+        copy_local "$name" "$dir"
+        echo "$name" >> "$work/local"
+      else
+        case $name in *-KERNEL.tcz) die "$name: a kernel module extension, named after the kernel: run with --kernel RELEASE (tcz.mk passes TC_KERNEL_RELEASE)." ;; esac
+        echo "$name" >> "$work/mirror"
+        if [ -z "$notree" ] && ! grep -qxF "$name" "$work/intrees"; then
+          fetch_extension "$name"
+          tree_of "$name" | with_kernel > "$work/trees/$name.tree"
+          echo "$PROG: dependency tree of $name:"
+          sed 's/^/  /' "$work/trees/$name.tree"
+          # Each line's parent: the line above it, 3 spaces less deep.
+          awk '{ depth = match($0, /[^ ]/) - 1; at[depth] = $1; if (depth >= 3) print $1, at[depth - 3] }' \
+            "$work/trees/$name.tree" >> "$work/named-by"
+          awk '{ print $1 }' "$work/trees/$name.tree" | tee -a "$work/intrees" >> "$work/next"
+        fi
+        continue
+      fi
+      if [ -z "$notree" ] && [ -f "$dest/$name.dep" ]; then
+        awk -v parent="$name" 'NF { print $1, parent }' "$dest/$name.dep" >> "$work/named-by"
+        cat "$dest/$name.dep" >> "$work/next"
+      fi
+    done < "$work/level"
+    with_kernel < "$work/next" | sort -u > "$work/level"
+  done
+}
+
+# copy_mirror_extensions: every mirror extension, downloaded if need
+# be, into DEST_DIR, with its .dep when its tree says it has one.
+copy_mirror_extensions()
+{
+  count=0
+  if [ -s "$work/mirror" ]; then
+    # Which mirror extensions have dependencies, and so a .dep to copy:
+    # in a tree, those followed by a line indented deeper.
+    find "$work/trees" -type f -exec cat {} + | awk '
+      { depth[NR] = match($0, /[^ ]/) - 1; name[NR] = $1 }
+      END {
+        for (i = 1; i <= NR; i++)
+          if (i < NR && depth[i + 1] > depth[i]) print name[i]
+      }' | sort -u > "$work/has-deps"
+
+    while read -r name; do
+      fetch_extension "$name"
+      cp "$cache/$name" "$dest/"
+      if grep -qxF "$name" "$work/has-deps"; then
+        if [ ! -f "$cache/$name.dep" ]; then
+          get_from "$name" "$name.dep" || die "$name has dependencies but no $name.dep on $(from_of "$name" | tr '\n' ' ')"
+        fi
+        cp "$cache/$name.dep" "$dest/"
+      fi
+      count=$((count + 1))
+    done < "$work/mirror"
+  fi
+}
+
+# unmet_deps: the names that a copied mirror extension's .dep gives
+# and no tree did (see below), one a line, each said on stderr.
+unmet_deps()
+{
+  while read -r name; do
+    [ -f "$dest/$name.dep" ] || continue
+    with_kernel < "$dest/$name.dep" | while read -r needed; do
+      [ -n "$needed" ] || continue
+      if ! grep -qxF "$needed" "$work/seen"; then
+        say "$name's .dep (from $(from_of "$name" | head -n 1)) names $needed, which no tree named: a mirror's .tree is older than that .dep. Following it too." >&2
+        echo "$needed $name" >> "$work/named-by"
+        echo "$needed"
+      fi
+    done
+  done < "$work/mirror" | sort -u
+}
+
+# A mirror's .tree can be older than the extensions it names: on
+# December 20, 2026, ibiblio's gtk3-dev.tcz was Tiny Core's current
+# one, but its .tree still had libunistring-dev under libidn2-dev.
+# libidn2-dev itself came from another mirror (ibiblio's was behind),
+# and its .dep names libunistring1-dev, so tce-load stopped with
+# "libunistring1-dev.tcz not found!". The md5 checks can't see this:
+# they cover the .tcz files, not the trees. So once everything is
+# copied, each .dep copied with a mirror extension (it comes from the
+# same mirror as that extension, so it's that extension's own) is read
+# again: a name in it that no tree brought starts another round, as a
+# level of its own, and is said. A few rounds at most.
+resolve_levels
+if [ ! -s "$work/seen" ]; then
+  say "no dependencies."
+  exit 0
+fi
+round=1
+while :; do
+  copy_mirror_extensions
+  # With --no-tree nothing is followed, so there is nothing to check.
+  [ -z "$notree" ] || break
+  unmet_deps > "$work/level"
+  [ -s "$work/level" ] || break
+  round=$((round + 1))
+  [ "$round" -le 5 ] || die "the mirrors' trees still miss what the .dep files name after 5 rounds: $(tr '\n' ' ' < "$work/level")"
+  resolve_levels
+done
+
+say "$count extension(s) from the mirror and $(wc -l < "$work/local") local one(s), checked against their .md5.txt and copied to $dest"

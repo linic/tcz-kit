@@ -1,0 +1,48 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# tcz-kit's copy of core-kit's bin/core-reuse-lint, under tcz-kit's
+# name: keep the two the same, but for their names and what they say
+# about submodules (docs/decisions.md, 34).
+#
+# Check the repository in DIR (the current directory by default)
+# with the REUSE tool (https://reuse.software): every file must say
+# its licence and copyright, in a header of its own or in REUSE.toml,
+# and every licence it names must have its text in LICENSES/.
+# Submodules are their own projects: a package's kit/ is checked in
+# tcz-kit.
+#
+# REUSE.toml is read by the tool's version 3.0 and newer; an older
+# one (some distributions' packages) would report every file it
+# covers as missing its licence, so this refuses to run with it.
+#
+# usage: tcz-reuse-lint [DIR]
+##################################################################
+
+set -eu
+# common.sh's say and die print it.
+# shellcheck disable=SC2034
+PROG='tcz-reuse-lint'
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$(dirname "$0")/../lib/common.sh"
+
+dir=${1:-.}
+install_hint="pipx install reuse (or: pip install --user reuse)"
+
+command -v reuse > /dev/null 2>&1 \
+  || die "the REUSE tool is missing. Install it: $install_hint"
+
+# "reuse --version" prints "reuse, version 6.3.0" and the GPL's text.
+version=$(reuse --version | sed -n 's/^reuse, version \([0-9][0-9.]*\).*/\1/p')
+major=${version%%.*}
+case $major in
+  ''|*[!0-9]*) die "can't read the REUSE tool's version (reuse --version)" ;;
+esac
+[ "$major" -ge 3 ] \
+  || die "the REUSE tool is $version; REUSE.toml needs 3.0 or newer: $install_hint"
+
+reuse --root "$dir" lint --quiet \
+  || die "not REUSE-compliant: run \"reuse --root $dir lint\" to see why"
+say "$dir: every file has its licence and copyright (REUSE $version)"

@@ -1,0 +1,82 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Squash a staged tree into a .tcz: a squashfs image of the files
+# the extension installs, laid out as they appear under / .
+#
+# Run tcz-normalize on ROOT first. The mksquashfs options, one by
+# one, are those of Tiny Core's own extensions (`unsquashfs -s` on
+# any of them shows the compression and the block size):
+#
+#   -comp gzip       gzip compression, which every Tiny Core kernel
+#                    can read
+#   -b 4096          4 KiB blocks. Compresses a little worse than
+#                    the 128 KiB default, but reading one byte only
+#                    decompresses 4 KiB around it, which matters on
+#                    a slow machine with little RAM. submitqc
+#                    rebuilds anything else.
+#   -noappend        replace OUTPUT if it exists, don't add to it
+#   -all-root        record every file as owned by root:root, so
+#                    the build needs no sudo and no chown
+#   -no-xattrs       no extended attributes
+#   -mkfs-time T     the image's timestamp...
+#   -all-time T      ...and every file's: EPOCH, the date of the
+#                    change log's newest line (tcz-changelog epoch)
+#   -quiet, -no-progress   tcz-squash prints its own summary
+#
+# With a startup script (usr/local/tce.installed/NAME), two pseudo
+# definitions give the directory and the script the group staff
+# (gid 50 on Tiny Core) and mode 775, as Tiny Core expects:
+#
+#   -p "PATH m MODE UID GID"   change PATH's mode and owner in
+#                              the image (the files on disk stay
+#                              as they are)
+#   -pseudo-override           let -p win over -all-root. Without
+#                              it, -all-root silently resets the
+#                              group to root. (squashfs-tools 4.6
+#                              or newer: Debian 13, Ubuntu 24.04
+#                              and Tiny Core 17 all have it.)
+#
+# Since squashfs-tools 4.4, mksquashfs output only depends on its
+# inputs, so with fixed timestamps two builds give the same bytes,
+# and the same md5. tce-update decides what to update by comparing
+# md5s: a rebuild must not look like a new version. (Different
+# squashfs-tools versions may still lay out the image differently.)
+#
+# usage: tcz-squash ROOT OUTPUT.tcz EPOCH
+##################################################################
+
+set -eu
+PROG='tcz-squash'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+[ $# -eq 3 ] || die "usage: tcz-squash ROOT OUTPUT.tcz EPOCH"
+root=$1
+output=$2
+epoch=$3
+name=$(basename "$output" .tcz)
+need mksquashfs squashfs-tools
+
+# "set --" is the POSIX shell's only array: build the option list in it.
+set -- -comp gzip -b 4096 -noappend -all-root -no-xattrs \
+  -mkfs-time "$epoch" -all-time "$epoch" -quiet -no-progress
+
+if [ -n "$(startup_scripts_of "$root")" ]; then
+  set -- "$@" -pseudo-override \
+    -p "usr/local/tce.installed m 775 0 50" \
+    -p "usr/local/tce.installed/$name m 775 0 50"
+fi
+
+mkdir -p "$(dirname "$output")"
+# mksquashfs 4.5 and newer also read SOURCE_DATE_EPOCH (tcz.mk exports
+# it), refuse it together with -mkfs-time/-all-time, and with it alone
+# only change files NEWER than it. -all-time sets every file, so the
+# variable is removed for this one command, in a subshell.
+(unset SOURCE_DATE_EPOCH; mksquashfs "$root" "$output" "$@")
+# The file's own mtime too: zsyncmake records it in the .zsync.
+touch -d "@$epoch" "$output"
+say "made $output ($(du -h "$output" | cut -f 1))"

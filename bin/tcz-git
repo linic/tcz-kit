@@ -1,0 +1,152 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Git repositories pinned by commit: fetch each commit alone, and hand
+# its files on as a tar. core-fetch uses it for a sources.txt line
+# pinned by commit ("git:COMMIT"). In tcz-kit it also lists the git
+# repositories a Rust program's Cargo.lock names ("list"): tcz-kit's
+# tcz-crates stops on such a package, and this is what to do instead.
+#
+# A package from git has a line like
+#
+#   source = "git+https://github.com/signalapp/libsignal?tag=v0.106.2#8509425..."
+#
+# The part after "#" is the commit cargo checked out when it wrote the
+# lock file, whatever the tag or branch says today. A commit id is a
+# hash of the commit, which names the hash of its tree, which names
+# the hash of each file: the id pins the files the way a sha256 pins a
+# download, and git checks it while it unpacks.
+#
+#   tcz-git list CARGO_LOCK
+#       Prints "NAME URL COMMIT" once for each git repository the lock
+#       file names. NAME is the URL's last part without ".git". Each
+#       value is checked against what it may contain (a name of
+#       letters, digits and . _ -; an https:// URL; a 40-digit hex
+#       commit), so an odd lock file can't turn into an odd path or
+#       command. Stops if one repository has two commits.
+#
+#   tcz-git fetch URL COMMIT REPO
+#       REPO becomes a bare repository holding COMMIT and nothing
+#       older (git fetch --depth 1), about 1 to 2 MB for a small
+#       repository. A REPO that already has the commit isn't fetched
+#       again: the second build works offline. The commit is checked
+#       against what the server sent, and there's a branch "pinned" on
+#       it, with HEAD on that branch, so "git clone REPO" works. REPO
+#       is written to REPO.part and renamed at the end. GitHub, GitLab
+#       and git's own server (with uploadpack.allowAnySHA1InWant) let
+#       anyone fetch a commit by its id.
+#
+#   tcz-git archive REPO COMMIT NAME TAR
+#       Writes TAR: the files of COMMIT, under NAME/. For a compile
+#       where there's no git and no network, and where cargo is given
+#       paths ([patch."URL"] with path = ..., which only the package
+#       can write: it knows where each crate lives in the repository).
+#
+# Why not let cargo fetch from local mirrors (url.X.insteadOf): a
+# mirror made with --depth 1 is shallow, and git refuses to fetch from
+# a shallow repository into cargo's own, "shallow roots are not
+# allowed to be updated", unless told --update-shallow, which cargo
+# doesn't say. A full mirror would put the repository's whole history
+# in the sources archive.
+#
+# Runs on the build machine (needs git).
+#
+# usage: tcz-git list CARGO_LOCK
+#        tcz-git fetch URL COMMIT REPO
+#        tcz-git archive REPO COMMIT NAME TAR
+##################################################################
+
+set -eu
+PROG='tcz-git'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+usage="usage: tcz-git list CARGO_LOCK | fetch URL COMMIT REPO | archive REPO COMMIT NAME TAR"
+
+is_commit()
+{
+  printf '%s\n' "$1" | grep -qE '^[0-9a-f]{40}$'
+}
+
+list()
+{
+  [ -f "$1" ] || die "$1: no such file"
+  out=$(awk '
+    /^source = "git\+/ {
+      s = $0
+      sub(/^source = "git\+/, "", s); sub(/"$/, "", s)
+      url = s;    sub(/[?#].*$/, "", url)
+      commit = s; sub(/^[^#]*#/, "", commit)
+      name = url; sub(/\/$/, "", name); sub(/^.*\//, "", name); sub(/\.git$/, "", name)
+      print name " " url " " commit
+    }' "$1" | sort -u)
+  [ -z "$out" ] && return 0
+  printf '%s\n' "$out" | while read -r name url commit; do
+    printf '%s\n' "$name" | grep -qE '^[A-Za-z0-9._-]+$' || die "odd repository name '$name' in $1"
+    printf '%s\n' "$url" | grep -qE '^https://[A-Za-z0-9./_-]+$' || die "odd URL '$url' in $1"
+    is_commit "$commit" || die "odd commit '$commit' for $url in $1"
+  done
+  # Two commits of one repository would need two directories.
+  dup=$(printf '%s\n' "$out" | cut -d ' ' -f 1 | uniq -d)
+  [ -z "$dup" ] || die "$1 names more than one commit of: $dup"
+  printf '%s\n' "$out"
+}
+
+fetch()
+{
+  url=$1
+  commit=$2
+  repo=$3
+  is_commit "$commit" || die "'$commit' isn't a full commit id (40 hex digits)"
+  need git git
+  if [ -d "$repo" ] \
+    && [ "$(git -C "$repo" rev-parse --verify --quiet "$commit^{commit}" || true)" = "$commit" ]; then
+    say "$repo has $commit"
+    return 0
+  fi
+  rm -rf "$repo" "$repo.part"
+  mkdir -p "$(dirname "$repo")"
+  # --template= : no sample hooks or description, only the repository.
+  git init --quiet --bare --template= "$repo.part"
+  git -C "$repo.part" fetch --quiet --depth 1 --no-tags "$url" "$commit" \
+    || { rm -rf "$repo.part"; die "can't fetch $commit from $url"; }
+  got=$(git -C "$repo.part" rev-parse --verify "FETCH_HEAD^{commit}")
+  [ "$got" = "$commit" ] || { rm -rf "$repo.part"; die "$url gave commit $got, not $commit"; }
+  # A branch, so git doesn't count the commit as garbage, and HEAD on
+  # it, so "git clone REPO" checks it out. Then drop FETCH_HEAD, which
+  # only records where the fetch came from.
+  git -C "$repo.part" update-ref refs/heads/pinned "$commit"
+  git -C "$repo.part" symbolic-ref HEAD refs/heads/pinned
+  rm -f "$repo.part/FETCH_HEAD"
+  mv "$repo.part" "$repo"
+  say "$repo: $commit from $url"
+}
+
+archive()
+{
+  repo=$1
+  commit=$2
+  name=$3
+  tar=$4
+  is_commit "$commit" || die "'$commit' isn't a full commit id (40 hex digits)"
+  printf '%s\n' "$name" | grep -qE '^[A-Za-z0-9._-]+$' || die "odd name '$name'"
+  need git git
+  [ -d "$repo" ] || die "$repo: no such repository (tcz-git fetch makes it)"
+  mkdir -p "$(dirname "$tar")"
+  git -C "$repo" archive --format=tar --prefix="$name/" "$commit" > "$tar.part" \
+    || { rm -f "$tar.part"; die "$commit isn't in $repo"; }
+  mv "$tar.part" "$tar"
+}
+
+[ $# -ge 1 ] || die "$usage"
+mode=$1
+shift
+case $mode in
+  list)    [ $# -eq 1 ] || die "$usage"; list "$@" ;;
+  fetch)   [ $# -eq 3 ] || die "$usage"; fetch "$@" ;;
+  archive) [ $# -eq 4 ] || die "$usage"; archive "$@" ;;
+  *)       die "$usage" ;;
+esac

@@ -1,0 +1,284 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# List the functions of a 32-bit x86 program that contain
+# instructions an older CPU doesn't have, and fail unless each one is
+# in an allowlist. --cpu says which CPU:
+#
+#   i486 (the default): what Tiny Core's rules ask of an x86 extension
+#     (its wiki: -march=i486, and a higher -march isn't OK). Everything
+#     the i586 level flags (below), plus what the Pentium added:
+#     - cmpxchg8b, the only way to do a 64-bit atomic operation inline
+#     - cpuid and rdtsc, rdmsr, wrmsr and rsm. A 486 may lack cpuid
+#       (some late models have it), so code that uses it must test
+#       for it first (toggle EFLAGS.ID): allowlist such a function.
+#       rdtsc is a #UD on a 486: allowlist it only behind a cpuid check
+#     A program that passes i486 also passes i586 and pentium2. QEMU
+#     (8.2.2, December 2026) refuses cmov, fcomi, cmpxchg8b, fxsave,
+#     femms and SSE under -cpu 486, but runs rdtsc, cpuid, MMX, the
+#     long nop and fisttp: this scan is the only check of those.
+#
+#   pentium2: which has MMX and
+#     the Pentium Pro's additions (cmov, fcomi, ...) but nothing newer.
+#     This flags:
+#     - any use of an SSE register (%xmm, %ymm, %zmm): SSE to AVX-512,
+#       and AVX-512's mask registers (%k0 to %k7)
+#     - the conversions that read a float from memory into an
+#       ordinary register (cvttss2si, cvtss2si, cvttsd2si, cvtsd2si,
+#       and their AVX forms), which name no SSE register: SDL2's
+#       official build has 155 of them
+#     - the SSE additions that work on MMX registers (pshufw, pavgb,
+#       pminub, pmovmskb, ...), SSE2's paddq/psubq/pmuludq on MMX
+#       registers, and SSSE3's pshufb/palignr
+#     - the fences (sfence, lfence, mfence), prefetches, clflush,
+#       movnti, ldmxcsr and stmxcsr
+#     - what SSE3 added on the x87 stack and elsewhere: fisttp, monitor
+#       and mwait; and AMD's 3DNow!: femms, prefetch, pf* (pfadd, pfmul,
+#       ...), pi2fd, pf2id, pavgusb, pmulhrw, pswapd. A Pentium II has
+#       neither
+#     - later instructions on ordinary registers: popcnt, lzcnt,
+#       movbe, crc32, rdrand, rdseed, rdtscp, xgetbv, xsave, BMI1 and
+#       BMI2 (andn, bextr, blsr, bzhi, pdep, shlx, ...) and ADX (adcx,
+#       adox)
+#
+#   i586: an original Pentium, what gcc's and Rust's i586 targets
+#     compile for. Everything above, plus:
+#     - MMX: any %mm register, and emms
+#     - fxsave and fxrstor, which came with the Pentium II
+#     - the Pentium Pro's additions: cmov, fcmov, fcomi, fucomi (and
+#       fcomip, fucomip), the long nop (nopw, nopl: 0F 1F) compilers
+#       use for padding, sysenter, sysexit, rdpmc, and endbr32
+#     A program that passes i586 also passes pentium2.
+#
+# Not flagged at any level: tzcnt, which is counted and reported
+# on a line of its own. Its encoding, F3 0F BC, is bsf with a rep
+# prefix, chosen by Intel so that a CPU without BMI1 ignores the
+# prefix and runs bsf, which gives the same result for any non-zero
+# input. Compilers rely on that: LLVM writes every bsf as rep bsf
+# since LLVM 16, so every Rust program has some (rust-i586's too),
+# and GCC does with its generic tuning, when the input can't be zero.
+# The one case it would matter is code compiled for BMI1 that counts
+# the zeros of 0 (tzcnt gives 32, bsf leaves its destination
+# undefined):
+# on an older CPU that gives a wrong result instead of a crash, and
+# the scan can't tell it apart. Such code is compiled with BMI1
+# enabled and usually shows its other instructions (andn, blsr, ...),
+# which are flagged.
+#
+# Finding one isn't always a bug. Well-written code checks what the
+# CPU supports (with the CPUID instruction) before it runs a faster
+# path, and keeps a plain path for older CPUs. Such functions go in
+# the ALLOWLIST, each with the reason it can't run on the older CPU.
+# Read the code before you add one: the allowlist is where a mistake
+# would hide.
+#
+# This is a static scan: it looks at every instruction, including
+# code that never runs, which a test run can't do. A test run on an
+# emulated Pentium II (tcz-qemu) catches what a scan can't, such as
+# a CPU check that's wrong. Use both. For i586, the scan is the only
+# check of cmov: QEMU runs it even on its "pentium" model.
+#
+# The program needs its symbol table, so functions have names:
+# scan a build made without stripping (for Go, without -ldflags
+# "-s -w"); the code is the same, only the symbols differ.
+#
+# ALLOWLIST: one function name per line, as objdump prints it
+# without the angle brackets; "#" starts a comment; blank lines
+# are ignored. A * in a name stands for any characters, so one line
+# covers names with a hash in them: Rust's v0 mangling (the default
+# since 1.97) puts the crate's hash in every name,
+# _RNvNtNtCsi9YoAGUbCUq_10std_detect6detect5cache21detect_and_initialize
+# is written _RNvNtNtCs*_10std_detect6detect5cache21detect_and_initialize,
+# and the legacy mangling ends in one (_ZN10std_detect...17h0123abcdE).
+# A name must start with something other than *, and the pattern must
+# stay as narrow as the code it names: one function, never a crate.
+# (Those are examples of the syntax. Whether a function may be
+# allowlisted depends on its code and on the toolchain that built it:
+# std_detect's runs cpuid untested up to rust-i486 1.99.1, so its line
+# accepts a limit, and says so; from 1.100.1 it tests EFLAGS.ID first,
+# so the line records a check.)
+#
+# --stripped scans a program or library without a symbol table, such
+# as an official extension's (every one is stripped): it counts the
+# same instructions by mnemonic, since there are no function names,
+# and reports them without failing. With no names there's no
+# allowlist, and it can't tell code behind a CPU check (SDL's MMX
+# blitters, OpenSSL) from code that always runs, so it's a report,
+# not a verdict: "cvttss2si 156, movss 139" in a library that draws
+# says enough. tcz-scan-deps runs it on a package's dependencies.
+#
+# Needs objdump (binutils). Takes about 10 seconds per 40 MB.
+#
+# usage: tcz-scan-sse [--cpu i486|i586|pentium2] BINARY [ALLOWLIST]
+#        tcz-scan-sse [--cpu i486|i586|pentium2] --stripped BINARY
+##################################################################
+
+set -eu
+PROG='tcz-scan-sse'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+usage="usage: tcz-scan-sse [--cpu i486|i586|pentium2] BINARY [ALLOWLIST]
+       tcz-scan-sse [--cpu i486|i586|pentium2] --stripped BINARY"
+cpu=i486
+stripped=no
+while [ $# -gt 0 ]; do
+  case $1 in
+    --cpu) [ $# -ge 2 ] || die "$usage"; cpu=$2; shift 2 ;;
+    --stripped) stripped=yes; shift ;;
+    *) break ;;
+  esac
+done
+case $cpu in
+  i486) cpu_name='an i486' ;;
+  pentium2) cpu_name='a Pentium II' ;;
+  i586) cpu_name='an i586 (an original Pentium)' ;;
+  *) die "--cpu $cpu: the CPU is i486, i586 or pentium2." ;;
+esac
+if [ "$stripped" = yes ]; then
+  [ $# -eq 1 ] || die "$usage"
+else
+  [ $# -eq 1 ] || [ $# -eq 2 ] || die "$usage"
+fi
+binary=$1
+allowlist=${2:-/dev/null}
+need objdump binutils
+need readelf binutils
+[ -f "$binary" ] || die "$binary is missing."
+is_elf "$binary" || die "$binary is not an ELF program."
+if [ "$stripped" = no ] && ! has_symbols "$binary"; then
+  die "$binary has no symbol table: scan a build that wasn't stripped, or report on this one with --stripped."
+fi
+# /dev/null, the default, is a device rather than a regular file.
+[ "$allowlist" = /dev/null ] || [ -f "$allowlist" ] || die "$allowlist is missing."
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+# The functions with tzcnt, and how many each: "<function> TAB <count>".
+: > "$work/tzcnt"
+
+# One line per function that has such instructions, tab-separated
+# (Go function names can contain spaces):
+#   <function> TAB <count> TAB <mnemonic,mnemonic,...>
+# objdump -d prints a "00012345 <function>:" header, then one
+# instruction per line: address, mnemonic, operands (without the
+# raw bytes, thanks to --no-show-raw-insn). Prefixes come before the
+# mnemonic ("lock cmpxchg8b", "cs nopw"), so they're skipped.
+# With --stripped, the mnemonic takes the function's place.
+objdump -d --no-show-raw-insn "$binary" | awk -v cpu="$cpu" -v tzfile="$work/tzcnt" \
+    -v by_mnemonic="$([ "$stripped" = yes ] && echo 1 || echo 0)" '
+  /^[0-9a-f]+ <.*>:$/ {
+    fn = $0; sub(/^[0-9a-f]+ </, "", fn); sub(/>:$/, "", fn); next
+  }
+  NF < 2 { next }
+  {
+    i = 2
+    while (i < NF && $i ~ /^(lock|rep|repz|repnz|repe|repne|data16|data32|addr16|addr32|cs|ds|es|fs|gs|ss|notrack|bnd)$/) i++
+    m = $i
+    if (by_mnemonic) fn = m
+    # rep bsf: runs as bsf without BMI1 (see the top of this script).
+    if (m == "tzcnt") { tz[fn]++; next }
+    newer = ($0 ~ /%[xyz]mm[0-9]/) || ($0 ~ /%k[0-7]/) || \
+      m ~ /^v?cvtt?s[sd]2u?si[lq]?$/ || \
+      m ~ /^(pshufw|pavgb|pavgw|pmaxsw|pmaxub|pminsw|pminub|psadbw|pmovmskb|pextrw|pinsrw|pmulhuw|movntq|maskmovq|paddq|psubq|pmuludq|pshufb|palignr)$/ || \
+      m ~ /^(sfence|lfence|mfence|prefetchnta|prefetcht0|prefetcht1|prefetcht2|prefetchw|clflush|clflushopt|movnti|ldmxcsr|stmxcsr)$/ || \
+      m ~ /^(popcnt|lzcnt|movbe|crc32[bwl]?|rdrand|rdseed|rdtscp|xgetbv|xsave|xsaveopt|xrstor)$/ || \
+      m ~ /^(andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx|adcx|adox)$/ || \
+      m ~ /^(monitor|mwait|fisttp[sl]*|femms|prefetch|pavgusb|pmulhrw|pswapd|pi2fd|pi2fw|pf2id|pf2iw|pf(add|sub|subr|mul|acc|nacc|pnacc|max|min|cmpeq|cmpge|cmpgt|rcp|rcpit1|rcpit2|rsqrt|rsqit1))$/
+    if (!newer && (cpu == "i586" || cpu == "i486"))
+      newer = ($0 ~ /%mm[0-7]/) || m ~ /^(fxsave|fxrstor)$/ || m == "emms" || m ~ /^(cmov|fcmov)/ || \
+        m ~ /^(fcomi|fcomip|fcompi|fucomi|fucomip|fucompi|nopw|nopl|sysenter|sysexit|rdpmc|endbr32)$/
+    # What the Pentium added to the 486. bswap, cmpxchg and xadd came
+    # with the 486: never flagged.
+    if (!newer && cpu == "i486")
+      newer = m ~ /^(cmpxchg8b|cpuid|rdtsc|rdmsr|wrmsr|rsm)$/
+    if (newer) {
+      count[fn]++
+      if (index(" " seen[fn] " ", " " m " ") == 0) seen[fn] = seen[fn] " " m
+    }
+  }
+  END {
+    for (f in count) { s = seen[f]; sub(/^ /, "", s); gsub(/ /, ",", s); print f "\t" count[f] "\t" s }
+    for (f in tz) print f "\t" tz[f] > tzfile
+  }' | sort > "$work/found"
+
+if [ "$stripped" = yes ]; then
+  total=$(awk -F '\t' '{ n += $2 } END { print n + 0 }' "$work/found")
+  say "$binary: $total instruction(s) $cpu_name doesn't have (no symbols: by mnemonic, and a CPU check can make them harmless)"
+  # The most frequent first, on one line: "cvttss2si 156, movss 139".
+  if [ "$total" -gt 0 ]; then
+    sort -t "$(printf '\t')" -k 2,2nr -k 1,1 "$work/found" \
+      | awk -F '\t' '{ printf "%s%s %s", (NR > 1 ? ", " : "  "), $1, $2 } END { print "" }'
+  fi
+  if [ -s "$work/tzcnt" ]; then
+    say "not counted: $(awk -F '\t' '{ n += $2 } END { print n + 0 }' "$work/tzcnt") tzcnt (rep bsf, run as bsf without BMI1)"
+  fi
+  exit 0
+fi
+
+# The allowlist without comments, surrounding blanks and blank lines.
+sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' "$allowlist" \
+  | sort -u > "$work/allowlist"
+# Names with a * are patterns, as regular expressions (the others are
+# whole names). One that starts with * would allow nearly everything:
+# refuse it.
+grep -v '\*' "$work/allowlist" > "$work/allowed" || true
+grep '\*' "$work/allowlist" > "$work/allowed-patterns" || true
+if grep -q '^\*' "$work/allowed-patterns"; then
+  die "$allowlist: a name that starts with * would allow nearly every function."
+fi
+# * becomes .*, any other character stays what it is, anchored at both ends.
+awk '{ out = ""
+       for (i = 1; i <= length($0); i++) {
+         c = substr($0, i, 1)
+         if (c == "*") out = out ".*"
+         else if (index("\\^$.|?+()[]{}", c)) out = out "\\" c
+         else out = out c
+       }
+       print "^" out "$" "\t" $0 }' "$work/allowed-patterns" > "$work/allowed-regex"
+
+total=$(awk -F '\t' '{ n += $2 } END { print n + 0 }' "$work/found")
+say "$binary: $total instruction(s) $cpu_name doesn't have, in $(wc -l < "$work/found") function(s)"
+if [ -s "$work/tzcnt" ]; then
+  tz_total=$(awk -F '\t' '{ n += $2 } END { print n + 0 }' "$work/tzcnt")
+  say "not counted: $tz_total tzcnt (rep bsf, run as bsf without BMI1) in $(wc -l < "$work/tzcnt") function(s)"
+fi
+
+tab=$(printf '\t')
+status=0
+while IFS=$tab read -r function count mnemonics; do
+  if grep -qxF "$function" "$work/allowed" \
+    || awk -F '\t' -v f="$function" '{ if (f ~ $1) found = 1 } END { exit !found }' "$work/allowed-regex"; then
+    printf '  allowed  %-45s %5s  %s\n' "$function" "$count" "$mnemonics"
+  else
+    printf '  NEW      %-45s %5s  %s\n' "$function" "$count" "$mnemonics"
+    status=1
+  fi
+done < "$work/found"
+
+# Allowlist entries that matched nothing are stale: say so.
+cut -f 1 "$work/found" > "$work/names"
+{
+  grep -vxF -f "$work/names" "$work/allowed" || true
+  # A pattern is stale when no function matches it.
+  awk -F '\t' 'FILENAME == ARGV[1] { names[++n] = $0; next }
+    { hit = 0
+      for (i = 1; i <= n; i++) if (names[i] ~ $1) { hit = 1; break }
+      if (!hit) print $2 }' "$work/names" "$work/allowed-regex"
+} | sed 's/^/  (allowlisted but not found: /; s/$/)/'
+
+if [ "$status" -ne 0 ]; then
+  where=$allowlist
+  [ "$allowlist" != /dev/null ] || where="an allowlist (the second argument)"
+  die "functions marked NEW use instructions $cpu_name doesn't have.
+Rebuild for an older CPU, or, if the function checks the CPU first,
+add it to $where with the reason."
+fi
+if [ "$total" -eq 0 ]; then
+  say "none: it runs on $cpu_name as far as instructions go."
+else
+  say "every one is in $allowlist."
+fi

@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+# tcz-kit-hello: prints a greeting. Its startup script writes the
+# greeting to /usr/local/etc/tcz-kit-hello.conf when the extension is
+# loaded, so "Hello" proves the startup script ran.
+
+greeting=Hi
+if [ -r /usr/local/etc/tcz-kit-hello.conf ]; then
+  # shellcheck source=/dev/null
+  . /usr/local/etc/tcz-kit-hello.conf
+fi
+echo "$greeting from tcz-kit-hello"

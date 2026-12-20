@@ -1,0 +1,153 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Write the files that travel with DIR/NAME.tcz on a mirror:
+#
+#   NAME.tcz.info     what the extension is; the Apps browser and
+#                     people read it. Made from INFO_DIR/NAME.tcz.info.in
+#                     and INFO_DIR/changelog.txt (see render_info).
+#   NAME.tcz.dep      the extensions tce-load must load first, one
+#                     per line. Copied from INFO_DIR/NAME.tcz.dep
+#                     when the package has one. No dependencies,
+#                     no file: that's Tiny Core's rule.
+#   NAME.tcz.list     every file the extension installs
+#   NAME.tcz.md5.txt  tce-load -w checks each download against it
+#   NAME.tcz.zsync    lets tce-update download only changed blocks
+#
+# With --versioned-name, NAME-VERSION.tcz is also made, as a hard
+# link to NAME.tcz (one file, two names, so they can't drift
+# apart), with its own companions: each .info and .md5.txt names
+# its own file. NAME.tcz always means "the latest"; NAME-VERSION.tcz
+# lets someone ask for exactly that version.
+#
+# A versioned name doesn't work with a startup script: tce-load
+# runs /usr/local/tce.installed/<the name it loaded>, so loading
+# NAME-VERSION.tcz would skip the script named NAME, and submitqc
+# allows only one script per extension. This script refuses that
+# combination rather than make an extension that half works.
+#
+# Nor with a meta extension (an image with no files, which only
+# brings others through its .dep): NAME-VERSION.tcz would have the
+# same .dep, naming the others without a version, so it would load
+# whatever versions of them are there, not VERSION's. Refused too.
+#
+# Run from anywhere; DIR must hold NAME.tcz (from tcz-squash).
+# Needs unsquashfs, md5sum, du, awk and zsyncmake (zsync).
+#
+# usage: tcz-companions DIR NAME VERSION INFO_DIR [--versioned-name]
+##################################################################
+
+set -eu
+PROG='tcz-companions'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+# render_info TITLE SIZE > NAME.tcz.info
+# Fills in the template. @TITLE@, @VERSION@ and @SIZE@ are replaced
+# wherever they appear. A line holding only @CHANGELOG@ becomes the
+# Change-log field (every line of changelog.txt) then the Current
+# field (the newest line), like Tiny Core's own .info files. Labels
+# are padded to 16 columns, like the rest of the file.
+render_info()
+{
+  awk -v title="$1" -v version="$version" -v size="$2" -v changelog="$changelog" '
+    $0 == "@CHANGELOG@" {
+      label = "Change-log:     "
+      while ((getline line < changelog) > 0) {
+        if (line ~ /^[[:space:]]*$/) continue
+        print label line
+        label = "                "
+        newest = line
+      }
+      close(changelog)
+      print "Current:        " newest
+      next
+    }
+    {
+      gsub(/@TITLE@/, title)
+      gsub(/@VERSION@/, version)
+      gsub(/@SIZE@/, size)
+      print
+    }
+  ' "$template"
+}
+
+# write_dep TCZ
+# Copies the package's .dep, one extension per line, without blank
+# lines or trailing spaces, and checks every line names a .tcz.
+write_dep()
+{
+  dep_source=$info_dir/$name.tcz.dep
+  [ -f "$dep_source" ] || return 0
+  sed -e 's/[[:space:]]*$//' -e '/^$/d' "$dep_source" > "$1.dep"
+  bad=$(grep -v '\.tcz$' "$1.dep" || true)
+  [ -z "$bad" ] || die "$dep_source: every line must name an extension ending in .tcz:
+$bad"
+}
+
+main()
+{
+  if [ $# -eq 5 ] && [ "$5" = --versioned-name ]; then
+    versioned=yes
+  elif [ $# -eq 4 ]; then
+    versioned=no
+  else
+    die "usage: tcz-companions DIR NAME VERSION INFO_DIR [--versioned-name]"
+  fi
+  dir=$1
+  name=$2
+  version=$3
+  info_dir=$(cd "$4" && pwd)
+  template=$info_dir/$name.tcz.info.in
+  changelog=$info_dir/changelog.txt
+  need unsquashfs squashfs-tools
+  need zsyncmake zsync
+
+  [ -f "$template" ] || die "$template is missing: every extension needs a .tcz.info template."
+  [ -f "$changelog" ] || die "$changelog is missing."
+  cd "$dir"
+  [ -f "$name.tcz" ] || die "$dir/$name.tcz is missing. Run tcz-squash first."
+
+  names=$name.tcz
+  if [ "$versioned" = yes ]; then
+    if unsquashfs -l "$name.tcz" | grep -q '^squashfs-root/usr/local/tce.installed/'; then
+      die "$name.tcz has a startup script, so it can't also be named $name-$version.tcz
+(tce-load would look for a script named $name-$version). Remove $name from
+VERSIONED_NAMES. docs/decisions.md in tcz-kit, 9, says why."
+    fi
+    if [ -z "$(files_of "$name.tcz")" ]; then
+      die "$name.tcz holds no files (a meta extension), so $name-$version.tcz would load
+whatever versions of the extensions its .dep names are there, not $version's.
+Remove $name from VERSIONED_NAMES. docs/decisions.md in tcz-kit, 10."
+    fi
+    # ln -f: replace an old link left by a previous run.
+    ln -f "$name.tcz" "$name-$version.tcz"
+    names="$names $name-$version.tcz"
+  fi
+
+  # The same "du -h" figure submitqc compares the Size field against.
+  size=$(du -h "$name.tcz" | cut -f 1)
+
+  for tcz in $names; do
+    render_info "$tcz" "$size" > "$tcz.info"
+    write_dep "$tcz"
+
+    # Files and symlinks, not directories, as /usr/...
+    # (lib/common.sh's files_of).
+    files_of "$tcz" > "$tcz.list"
+
+    # Plain "md5sum NAME": tce-load runs "md5sum -c NAME.md5.txt" in
+    # the directory it downloaded to, so the file names no path.
+    md5sum "$tcz" > "$tcz.md5.txt"
+
+    # -u: the .tcz's URL relative to the .zsync file (same directory).
+    zsyncmake -u "$tcz" -o "$tcz.zsync" "$tcz" > /dev/null
+
+    say "$dir/$tcz: .info .list .md5.txt .zsync$([ -f "$tcz.dep" ] && echo ' .dep')"
+  done
+}
+
+main "$@"

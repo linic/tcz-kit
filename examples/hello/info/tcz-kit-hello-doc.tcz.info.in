@@ -1,0 +1,14 @@
+Title:          @TITLE@
+Description:    Man page for tcz-kit-hello
+Version:        @VERSION@
+Author:         linic@hotmail.ca
+Original-site:  https://gitlab.com/linichotmailca/tcz-kit
+Copying-policy: GPL-2.0-or-later
+Size:           @SIZE@
+Extension_by:   linic@hotmail.ca
+Tags:           example tcz-kit hello doc man
+Comments:       tcz-kit-hello(1). Reading it needs man.tcz.
+                ----------
+                Built using the method described here:
+                  https://gitlab.com/linichotmailca/tcz-kit
+@CHANGELOG@

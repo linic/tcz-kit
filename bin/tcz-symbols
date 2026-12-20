@@ -1,0 +1,181 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Pack the unstripped copies of a release's programs into one
+# archive, ARCHIVE (NAME-VERSION-symbols.tar.xz), after checking that
+# each copy is the program that ships.
+#
+# Why keep them: Tiny Core wants stripped programs, and stripping
+# deletes the symbol table (.symtab, .strtab), the name and address of
+# each function. With it, gdb names the functions on a core dump
+# ("gdb usr/local/bin/foo core", then "bt"), and tcz-scan-sse can scan
+# an old release again when it learns something new, without a
+# rebuild that may not make the same code (the compile image's
+# extensions come from the mirror as it is that day).
+#
+# Each PATH is a file or a directory of files: the copies
+# tcz-normalize --keep-symbols saved before stripping (laid out like /,
+# DIR/usr/local/bin/foo), and a package's own when it strips its
+# programs itself (SYMBOLS in config.mk), laid out any way: like /
+# (chawan-tcz, poppler-tcz), flat (build/compile/symbols/vanillara),
+# or one file named NAME.symbols (the Rust packages, gh-tcz). A
+# directory that doesn't exist is skipped.
+#
+# The check, and where each copy goes: a copy is matched to the
+# program that ships by its code, .text, compared with objcopy (strip
+# leaves .text as it is, whichever binutils ran it). The archive holds
+# each copy at its program's path in the extension
+# (usr/local/bin/foo), whatever its own name. When several shipped
+# programs have the same code (crispy-doom-tcz's four setup programs
+# are one program under four names), a copy laid out like / goes with
+# the one at its own path, and a copy in another layout with the one
+# whose file name is the copy's (symbols/crispy-hexen-setup goes to
+# usr/local/bin/crispy-hexen-setup); otherwise the match must be one
+# path. A copy
+# that matches no shipped program describes another build, and one
+# with no symbol table (.symtab) is stripped already: either stops
+# the script. Two copies of one program must be the same bytes. A
+# program staged under several names that are hard links of one file
+# (git) is in the archive under each, as hard links.
+#
+# The archive: the same bytes from the same build, on any machine:
+# sorted names, every date EPOCH (SOURCE_DATE_EPOCH), root owners,
+# and xz on one thread. With no copy at all, no archive, and one line
+# saying so.
+#
+# Runs on the build machine. Needs objcopy (binutils), tar (GNU, for
+# --sort) and xz.
+#
+# usage: tcz-symbols ARCHIVE EPOCH STAGE_DIR PATH...
+##################################################################
+
+set -eu
+PROG='tcz-symbols'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+[ $# -ge 4 ] || die "usage: tcz-symbols ARCHIVE EPOCH STAGE_DIR PATH..."
+archive=$1
+epoch=$2
+stage=$3
+shift 3
+case $epoch in ''|*[!0-9]*) die "EPOCH '$epoch' isn't seconds since 1970." ;; esac
+[ -d "$stage" ] || die "$stage: no such directory (make tcz first)."
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/tree"
+
+# The copies: every file under each PATH, as "PATH-relative-name<TAB>file".
+# (Names with a tab or a newline aren't expected here: programs.)
+: > "$work/copies"
+for arg in "$@"; do
+  if [ -f "$arg" ]; then
+    printf '%s\t%s\n' "$(basename "$arg")" "$arg" >> "$work/copies"
+  elif [ -d "$arg" ]; then
+    (cd "$arg" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) | while IFS= read -r rel; do
+      printf '%s\t%s\n' "$rel" "$arg/$rel"
+    done >> "$work/copies"
+  fi
+done
+
+count=$(wc -l < "$work/copies")
+if [ "$count" -eq 0 ]; then
+  rm -f "$archive"
+  say "no unstripped copies to keep: no $(basename "$archive")."
+  exit 0
+fi
+need objcopy binutils
+need readelf binutils
+need xz xz-utils
+
+# text_hash FILE: the sha256 of FILE's .text, its code.
+text_hash()
+{
+  objcopy -O binary --only-section=.text "$1" "$work/text" \
+    || die "$1: objcopy can't read its .text."
+  sha256_of "$work/text"
+}
+
+# What ships: every ELF file staged, as "HASH<TAB>PATH<TAB>EXTENSION".
+: > "$work/shipped"
+for ext in "$stage"/*/; do
+  [ -d "$ext" ] || continue
+  ext=${ext%/}
+  (cd "$ext" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) | while IFS= read -r path; do
+    if is_elf "$ext/$path"; then
+      printf '%s\t%s\t%s\n' "$(text_hash "$ext/$path")" "$path" "$(basename "$ext")"
+    fi
+  done >> "$work/shipped"
+done
+[ -s "$work/shipped" ] || die "$stage ships no ELF program: no copy can match one."
+
+matched=0
+while IFS="$(printf '\t')" read -r rel copy; do
+  is_elf "$copy" || die "$copy: not an ELF file, so no symbols to keep."
+  readelf -S "$copy" 2> /dev/null | grep -q '[[:space:]]\.symtab[[:space:]]' \
+    || die "$copy: no symbol table (.symtab): it's stripped already, so it would add nothing."
+  hash=$(text_hash "$copy")
+  awk -F '\t' -v h="$hash" '$1 == h { print $2 "\t" $3 }' "$work/shipped" > "$work/cands"
+  [ -s "$work/cands" ] \
+    || die "$copy: no program in $stage has its code (.text): the copy is of another build, or of a program the release doesn't ship."
+  # The one at the copy's own path, if the copy is laid out like /.
+  path=$(awk -F '\t' -v r="$rel" '$1 == r { print $1; exit }' "$work/cands")
+  if [ -z "$path" ]; then
+    paths=$(cut -f 1 "$work/cands" | LC_ALL=C sort -u)
+    if [ "$(printf '%s\n' "$paths" | wc -l)" -gt 1 ]; then
+      # Several paths: the one whose file name is the copy's, if
+      # exactly one is (a flat layout, symbols/foo for .../bin/foo).
+      named=$(printf '%s\n' "$paths" | awk -v b="$(basename "$rel")" \
+        '{ n = $0; sub(/.*\//, "", n); if (n == b) print }')
+      if [ -z "$named" ] || [ "$(printf '%s\n' "$named" | wc -l)" -ne 1 ]; then
+        die "$copy: the same code ships at more than one path, and neither the copy's path nor its file name says which of them it is for:
+$paths"
+      fi
+      paths=$named
+    fi
+    path=$paths
+  fi
+  ext=$(awk -F '\t' -v p="$path" '$1 == p { print $2; exit }' "$work/cands")
+  if [ -f "$work/tree/$path" ]; then
+    cmp -s "$copy" "$work/tree/$path" \
+      || die "$path: two copies that differ ($copy and an earlier one)."
+    continue
+  fi
+  mkdir -p "$(dirname "$work/tree/$path")"
+  cp -p "$copy" "$work/tree/$path"
+  matched=$((matched + 1))
+  say "$path: $copy has the same code as $ext.tcz's"
+done < "$work/copies"
+
+# A program staged under several names that are hard links of one file
+# (git-tcz's git: one file, 150 names; tcz-normalize keeps one copy,
+# under the first name it meets) is kept under every name, as hard
+# links in the archive: tar stores the bytes once, and gdb finds the
+# copy by any of the names.
+(cd "$work/tree" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > "$work/kept"
+while IFS= read -r path; do
+  ext=$(awk -F '\t' -v p="$path" '$2 == p { print $3; exit }' "$work/shipped")
+  [ -n "$ext" ] || continue
+  [ "$(stat -c %h "$stage/$ext/$path")" -gt 1 ] || continue
+  (cd "$stage/$ext" && find . -samefile "$path" | sed 's|^\./||' | LC_ALL=C sort) > "$work/names"
+  added=0
+  while IFS= read -r other; do
+    if [ "$other" = "$path" ] || [ -e "$work/tree/$other" ]; then continue; fi
+    mkdir -p "$(dirname "$work/tree/$other")"
+    ln "$work/tree/$path" "$work/tree/$other"
+    added=$((added + 1))
+  done < "$work/names"
+  [ "$added" -eq 0 ] || say "$path: kept under its $added other name(s) too (hard links in $ext.tcz)"
+done < "$work/kept"
+
+mkdir -p "$(dirname "$archive")"
+(cd "$work/tree" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort) > "$work/top"
+# shellcheck disable=SC2046
+(cd "$work/tree" && tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
+  -cf - $(cat "$work/top")) | xz -T1 -c > "$archive.part"
+mv "$archive.part" "$archive"
+say "wrote $archive: $matched unstripped program(s)"

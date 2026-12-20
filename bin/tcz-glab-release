@@ -1,0 +1,207 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# tcz-kit's copy of core-kit's bin/core-glab-release, under tcz-kit's
+# name (docs/decisions.md, 35): keep the two the same, but for their
+# names and what they say about who runs them.
+#
+# Publish a release folder as a GitLab release, signed, from this
+# machine: "make publish" in a package (tcz.mk). Needs git, gpg
+# holding the signing key's secret part, and glab, GitLab's command
+# line, signed in ("glab auth login").
+#
+#   tcz-glab-release NAME VERSION DIR PROJECT_URL KEY NOTES
+#
+# VERSION is the release's tag, and "NAME VERSION" its title. DIR is
+# the release folder: its SHA256SUMS lists the files to publish.
+# PROJECT_URL is the GitLab project, https://gitlab.com/GROUP/NAME.
+# KEY is the signing key's public part (gpg --export --armor): the
+# signature is made with that key and checked against it alone. NOTES
+# is one of DIR's files, the release's description: a Markdown file
+# (.md) as it is, any other in a code block.
+#
+# Run it from the repository's root, once DIR has been made from HEAD
+# ("make release" in a package writes DIR/built-from.txt). Before
+# anything is signed or uploaded, it checks that:
+#   - nothing tracked differs from HEAD (a kit/ submodule at another
+#     commit counts), and DIR was made from HEAD: the tag will name
+#     HEAD, so what was built must be HEAD;
+#   - SHA256SUMS matches its files (sha256sum --strict: a malformed
+#     line fails too), each a plain file name;
+#   - HEAD is the tip of a branch at PROJECT_URL (git push first), and
+#     the tag VERSION, if it's there already, names HEAD. Read
+#     anonymously, as a download would be: the project must be public.
+#
+# Then it signs SHA256SUMS, which covers every file it lists (a
+# detached signature, SHA256SUMS.sig; gpg asks for the key's
+# passphrase), and checks the signature with gpgv against KEY alone,
+# whatever else this machine's keyring holds. A signature already
+# there that checks is kept. glab uploads SHA256SUMS' files,
+# SHA256SUMS, SHA256SUMS.sig and KEY, creates the tag VERSION on HEAD
+# if it isn't there, and links each file at
+# PROJECT_URL/-/releases/VERSION/downloads/FILE.
+#
+# A file larger than GitLab takes as a release's upload (GLAB_UPLOAD_LIMIT
+# bytes, 100000000 by default: GitLab.com's limit is 100 MB) goes to the
+# project's generic package registry instead (package NAME, version
+# VERSION), through GitLab's API (glab api), before the release is
+# made; the release links it at the same address as the others. A
+# release's sources (Linux's and GCC's tarballs) are that large.
+#
+# A release that's already there is left alone (glab's --no-update
+# stops before uploading anything). If an upload failed halfway,
+# delete that release (glab release delete VERSION --repo PROJECT_URL)
+# and run this again. A file sent to the package registry before the
+# failure is sent again: delete the package version first (the
+# project's Deploy > Package registry) to keep one copy.
+#
+# GLAB_KEY_FINGERPRINT, when set, is the fingerprint KEY must have: a
+# stale or wrong key file stops it before anything is signed.
+#
+# GLAB_DRY_RUN=yes ("make publish-check") runs every check above, says
+# what it would sign and upload, and stops there: nothing is signed or
+# sent, and glab and the key's secret part needn't be on this machine.
+#
+# It ends with a line per file, FILE SHA256 URL: core-fetch's format,
+# for a release.txt or sources.txt that pins the published file (and
+# what a package needs to download it with tcz-fetch).
+#
+# Runs on the build machine.
+##################################################################
+
+set -eu
+PROG='tcz-glab-release'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+[ $# -eq 6 ] || die "usage: tcz-glab-release NAME VERSION DIR PROJECT_URL KEY NOTES"
+name=$1
+version=$2
+dir=$3
+project_url=$4
+key=$5
+notes=$6
+
+need git git
+need gpg gnupg
+need gpgv gpgv
+dry_run=${GLAB_DRY_RUN:-no}
+case $dry_run in yes|no) ;; *) die "GLAB_DRY_RUN is '$dry_run': yes or no" ;; esac
+[ "$dry_run" = yes ] || need glab glab
+
+if [ -z "$name" ] || [ -z "$version" ]; then die "NAME and VERSION can't be empty"; fi
+[ -f "$key" ] || die "no $key: the signing key's public part (gpg --export --armor)"
+key=$(cd "$(dirname "$key")" && pwd)/$(basename "$key")
+for f in SHA256SUMS built-from.txt; do
+  [ -f "$dir/$f" ] || die "no $dir/$f: make the release folder first (make release; README, \"Publishing\")"
+done
+
+# HEAD, clean, and what DIR was made from.
+head=$(git rev-parse HEAD)
+[ -z "$(git status --porcelain --untracked-files=no)" ] \
+  || die "the working tree has uncommitted changes (git status): commit them, make the release folder again, then publish"
+built_from=$(cat "$dir/built-from.txt")
+[ "$built_from" = "$head" ] \
+  || die "$dir/ was made from '$built_from', not HEAD ($head): make it again"
+
+# The files: SHA256SUMS' names, which must match and be plain names (no
+# folders, no spaces: they become arguments and URLs).
+(cd "$dir" && sha256sum --check --quiet --strict SHA256SUMS) \
+  || die "$dir/SHA256SUMS doesn't match its files"
+awk 'NF != 2 { exit 1 }' "$dir/SHA256SUMS" || die "$dir/SHA256SUMS has a line that isn't SHA256 FILE"
+files=$(awk '{ sub(/^\*/, "", $2); print $2 }' "$dir/SHA256SUMS")
+[ -n "$files" ] || die "$dir/SHA256SUMS lists no file"
+for f in $files; do
+  case $f in
+    *[!A-Za-z0-9._+-]*|.*) die "$dir/SHA256SUMS names '$f': only plain file names can be published" ;;
+    SHA256SUMS|SHA256SUMS.sig|"$(basename "$key")") die "$dir/SHA256SUMS names '$f', which is published next to it" ;;
+  esac
+done
+printf '%s\n' "$files" | grep -qxF "$notes" || die "NOTES, '$notes', isn't one of $dir/SHA256SUMS' files"
+
+# What GitLab has: HEAD as a branch's tip, and the tag, if it's there.
+refs=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$project_url.git") \
+  || die "can't list $project_url.git: is the project there, and public?"
+printf '%s\n' "$refs" | awk -v h="$head" '$1 == h && $2 ~ /^refs\/heads\// { on = 1 } END { exit !on }' \
+  || die "HEAD ($head) isn't the tip of a branch at $project_url: git push first"
+# An annotated tag has two lines: the tag object, and the commit it
+# names (refs/tags/VERSION^{}).
+tagged=$(printf '%s\n' "$refs" | awk -v t="refs/tags/$version" '
+  $2 == t "^{}" { peeled = $1 } $2 == t { plain = $1 }
+  END { print (peeled != "" ? peeled : plain) }')
+[ -z "$tagged" ] || [ "$tagged" = "$head" ] \
+  || die "the tag $version at $project_url names $tagged, not HEAD ($head)"
+
+# The signature, made with KEY's key and checked against KEY alone
+# (gpgv, with a keyring of it). One already there that checks is kept.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+gpg --dearmor < "$key" > "$tmp/key.gpg"
+fingerprint=$(gpg --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" { print $10; exit }')
+[ -n "$fingerprint" ] || die "no key in $key"
+want=$(printf '%s' "${GLAB_KEY_FINGERPRINT:-}" | tr -d ' ' | tr a-f A-F)
+[ -z "$want" ] || [ "$want" = "$fingerprint" ] \
+  || die "$key holds the key $fingerprint, not $want (GLAB_KEY_FINGERPRINT): a stale or wrong key file?"
+if [ "$dry_run" = yes ]; then
+  say "dry run: every check passed; nothing was signed or uploaded"
+  say "it would sign $dir/SHA256SUMS with $fingerprint ($(basename "$key")'s key)"
+  say "and publish \"$name $version\" at $project_url/-/releases/$version${tagged:+ (the tag is there already, on HEAD)}:"
+  for f in $files; do echo "  $f"; done
+  exit 0
+fi
+sig=$dir/SHA256SUMS.sig
+if ! gpgv --keyring "$tmp/key.gpg" "$sig" "$dir/SHA256SUMS" > /dev/null 2>&1; then
+  say "signing $dir/SHA256SUMS with $fingerprint ($(basename "$key")'s key)"
+  gpg --yes --local-user "$fingerprint" --detach-sign --output "$sig" "$dir/SHA256SUMS"
+  gpgv --keyring "$tmp/key.gpg" "$sig" "$dir/SHA256SUMS" > /dev/null 2>&1 \
+    || die "$sig doesn't check against $key"
+fi
+
+# The description: NOTES as it is, a Markdown file as Markdown, any
+# other one line per line.
+case $notes in
+  *.md) cp "$dir/$notes" "$tmp/notes.md" ;;
+  *) { echo '```'; cat "$dir/$notes"; echo '```'; } > "$tmp/notes.md" ;;
+esac
+
+# The files too large to upload as a release's: into the project's
+# generic package registry first, then linked from the release. The API
+# names the project by its path, GROUP/NAME, as one URL segment
+# (GROUP%2FNAME).
+limit=${GLAB_UPLOAD_LIMIT:-100000000}
+host=$(printf '%s\n' "$project_url" | sed -n 's|^https\{0,1\}://\([^/]*\)/.*|\1|p')
+path=$(printf '%s\n' "$project_url" | sed 's|^https\{0,1\}://[^/]*/||')
+encoded=$(printf '%s' "$path" | sed 's|/|%2F|g')
+attached=
+links=
+for f in $files; do
+  if [ "$(wc -c < "$dir/$f")" -le "$limit" ]; then attached="$attached $f"; continue; fi
+  say "$f: $(wc -c < "$dir/$f") bytes, over $limit: into the package registry"
+  glab api ${host:+--hostname "$host"} --method PUT \
+    --header 'Content-Type: application/octet-stream' --input "$dir/$f" \
+    "projects/$encoded/packages/generic/$name/$version/$f" > /dev/null \
+    || die "$f: the upload to the package registry failed (nothing else was uploaded; run this again)"
+  url="https://$host/api/v4/projects/$encoded/packages/generic/$name/$version/$f"
+  # JSON for glab's --assets-links: the quotes are the JSON's own.
+  # shellcheck disable=SC2089
+  links="$links${links:+,}{\"name\":\"$f\",\"url\":\"$url\",\"link_type\":\"package\",\"direct_asset_path\":\"/$f\"}"
+done
+
+cd "$dir"
+set -- release create "$version" --repo "$project_url" --name "$name $version" \
+  --ref "$head" --notes-file "$tmp/notes.md" --no-update
+if [ -n "$links" ]; then
+  # shellcheck disable=SC2090
+  set -- "$@" --assets-links "[$links]"
+fi
+# $attached: plain names, checked above.
+# shellcheck disable=SC2086
+glab "$@" $attached SHA256SUMS SHA256SUMS.sig "$key"
+
+say "published. Each file, as a release.txt or sources.txt pins it:"
+for f in $files; do
+  echo "$f $(sha256_of "$f") $project_url/-/releases/$version/downloads/$f"
+done

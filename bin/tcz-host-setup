@@ -1,0 +1,60 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Install what the kit needs on the build machine, on Debian or
+# Ubuntu (same package names on both), plus any EXTRA_PACKAGES a
+# package needs (gh adds golang-go, for example). Uses sudo unless
+# run as root. Run on Ubuntu 24.04; qemu-test installed the same QEMU
+# packages on Debian 13.
+#
+#   squashfs-tools   mksquashfs, unsquashfs: make and read a .tcz
+#   zsync            zsyncmake: the .tcz.zsync file
+#   binutils         strip, readelf, objdump
+#   curl             downloads (wget works too)
+#   unzip            source archives that come as .zip
+#   e2fsprogs        mke2fs, debugfs: the QEMU disk image, no root
+#   cpio             the initramfs overlay for QEMU
+#   qemu-system-x86  qemu-system-i386: emulates a whole PC
+#   qemu-user        qemu-i386: runs one 32-bit program on an
+#                    emulated CPU, without booting anything
+#   ShellCheck       make lint (the package is named shellcheck)
+#   pipx             installs the REUSE tool, below
+#
+# Then the REUSE tool (reuse lint, in make lint) with pipx, as you and
+# not with sudo: Debian's and Ubuntu's own reuse package is older than
+# 3.0 on some releases, and 3.0 is the first to read REUSE.toml.
+# pipx puts it in ~/.local/bin, which must be on your PATH.
+#
+# Not Docker, which packages that compile inside a Tiny Core image
+# need (tcz-docker-export): Debian's docker.io and Docker's own
+# docker-ce conflict, and only you know which one you use. Install it
+# yourself, or add docker.io to the package's HOST_PACKAGES if that's
+# the one.
+#
+# usage: tcz-host-setup [EXTRA_PACKAGES...]
+##################################################################
+
+set -eu
+PROG='tcz-host-setup'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+command -v apt-get > /dev/null 2>&1 || die "this uses apt-get (Debian, Ubuntu).
+On another distribution, install the same programs with its package manager."
+
+sudo=""
+[ "$(id -u)" -eq 0 ] || sudo=sudo
+
+$sudo apt-get update
+$sudo apt-get install -y squashfs-tools zsync binutils curl unzip \
+  e2fsprogs cpio qemu-system-x86 qemu-user shellcheck pipx "$@"
+
+# pipx says so and changes nothing when reuse is there already.
+pipx install reuse
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) say "add $HOME/.local/bin to your PATH for reuse (pipx ensurepath does it)" ;;
+esac

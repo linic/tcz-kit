@@ -1,0 +1,321 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Write the sources a package's extensions were built from as one
+# tar.gz, for the release next to the .tcz files: what someone needs
+# to rebuild them, and what the GPL asks to be offered with a binary.
+#
+# In OUT_FILE, under NAME-VERSION-src/:
+#
+#   - the package's files: what git tracks in the current directory,
+#     as they are in the working copy (uncommitted changes included,
+#     untracked files not), submodules included;
+#   - the kit's files under kit/, when the kit isn't one of them
+#     (tcz-kit's own example includes it from ../..), or isn't the
+#     package's own kit/ (make KIT=../other-kit): then the kit used
+#     replaces kit/ entirely, so nothing of the other one stays;
+#   - each SOURCE (a file or a directory, relative to the package),
+#     at the same path: cache/foo-1.2.3.tar.gz, cache/crates-1.2.3.
+#     These are the downloads, so make, run in the unpacked archive,
+#     finds them where tcz-fetch would have put them and needs no
+#     network for them. A download in progress (*.part) or refused
+#     (*.rejected, from tcz-fetch) is left out;
+#   - tcz-sources.txt: the package, version, git commits, and the
+#     sha256 of each file, downloads apart; with --local DIR (repeat
+#     it: tcz.mk passes LOCAL_DEP_DIRS), the md5 of each .tcz in DIR.
+#     The archive doesn't hold those: they're your other packages'
+#     releases, which the build looks in before the mirror, so whoever
+#     rebuilds needs them at the same paths, and the md5s say which
+#     release it was.
+#
+# In an unpacked archive, where there's no git, the files are the
+# ones its tcz-sources.txt lists, as they are now: so make, run
+# there, finishes, and if nothing changed, writes the same archive,
+# byte for byte. If something changed, tcz-sources.txt keeps the
+# archive's commits and says which files differ.
+#
+# The same inputs give the same bytes: entries sorted, owners root,
+# modes 644 or 755, every date EPOCH (the change log's
+# SOURCE_DATE_EPOCH), gzip without a name or a date, lists sorted
+# byte by byte (LC_ALL=C).
+#
+# What it doesn't hold is the build machine's and the image's tools:
+# the compiler, Docker images, official extensions loaded to build
+# (IMAGE_TCZ). They're named in the package's files, pinned.
+#
+# Runs on the build machine (needs GNU tar and cp, gzip, sha256sum,
+# and git, outside an unpacked archive).
+#
+# usage: tcz-sources [--local DIR]... OUT_FILE NAME VERSION EPOCH KIT_DIR [SOURCE...]
+##################################################################
+
+set -eu
+PROG='tcz-sources'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+LC_ALL=C
+export LC_ALL
+
+usage="usage: tcz-sources [--local DIR]... OUT_FILE NAME VERSION EPOCH KIT_DIR [SOURCE...]"
+locals=""
+while [ "${1:-}" = --local ]; do
+  [ $# -ge 2 ] || die "$usage"
+  case $2 in *' '*) die "--local $2: a directory with a space in its name isn't supported." ;; esac
+  locals="$locals $2"
+  shift 2
+done
+[ $# -ge 5 ] || die "$usage"
+out=$1
+name=$2
+version=$3
+epoch=$4
+kit=$5
+shift 5
+need sha256sum coreutils
+case $epoch in ''|*[!0-9]*) die "EPOCH must be seconds since 1970, not '$epoch'." ;; esac
+for source in "$@"; do
+  [ -e "$source" ] || die "$source is missing: run make (or make fetch) first."
+  case $source in /*|../*|*/../*) die "$source: give a path inside the package." ;; esac
+done
+
+# tcz-sources.txt's sections, each a header line and the lines below
+# it up to an empty line.
+DOWNLOADS='Downloads, where the build looks for them (sha256):'
+FILES='Files (sha256), the downloads apart:'
+LOCALS="Your other packages' extensions, which the build looks for in these directories before the mirror (LOCAL_DEP_DIRS); not in this archive (md5):"
+
+# section HEADER FILE: the lines of FILE's section HEADER.
+section()
+{
+  awk -v header="$1" '$0 == header { on = 1; next } on && $0 == "" { exit } on' "$2"
+}
+
+# Where the package's files come from: what git tracks, or, in an
+# unpacked archive, the list in its tcz-sources.txt.
+if command -v git > /dev/null 2>&1 && git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+  mode=git
+elif [ -f tcz-sources.txt ]; then
+  grep -qxF "$FILES" tcz-sources.txt \
+    || die "$(pwd) has no git, and its tcz-sources.txt doesn't list its files: an older tcz-kit made that archive. make qemu-test builds and tests the package without this step."
+  mode=archive
+else
+  die "$(pwd) isn't in a git working copy, nor an unpacked sources archive (no tcz-sources.txt): the archive holds what git tracks."
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+top=$name-$version-src
+dest=$work/$top
+mkdir -p "$dest"
+
+# list_tracked DIR: DIR's tracked files, one per line, those of its
+# submodules included, each under its submodule's path. git ls-files
+# --recurse-submodules would do it in one call; this asks each
+# repository for its own files instead, so that a git that refuses to
+# enter submodules (or any git error) stops the archive here instead
+# of leaving the files out. A pipe would lose git's exit status
+# (POSIX sh has no pipefail), so the list goes through a file.
+list_tracked()
+{
+  lt_list=$(mktemp "$work/list.XXXXXX")
+  ( cd "$1" && git ls-files -z ) > "$lt_list" \
+    || die "git ls-files failed in $1: the archive would miss its files."
+  [ -s "$lt_list" ] || die "git lists no tracked file in $1: nothing to archive."
+  # A submodule is a "gitlink", mode 160000 in the index: list its
+  # files from inside it, prefixed with its path.
+  ( cd "$1" && git ls-files -s -z ) | tr '\0' '\n' | awk '$1 == "160000" { sub(/^[^\t]*\t/, ""); print }' \
+    > "$lt_list.sub"
+  tr '\0' '\n' < "$lt_list" | while IFS= read -r lt_file; do
+    grep -qxF -- "$lt_file" "$lt_list.sub" || printf '%s\n' "$lt_file"
+  done
+  # A submodule may have submodules of its own (1991-tcz has
+  # udp-peers-tcz, which has kit and p2pcom): list each one with this
+  # same function, in a subshell, so that its variables (lt_list...)
+  # stay its own and its die stops it; its list goes through a file,
+  # so that its exit status isn't lost in a pipe.
+  while IFS= read -r lt_sub; do
+    [ -e "$1/$lt_sub/.git" ] \
+      || die "$lt_sub is a submodule git doesn't descend into: run 'git submodule update --init --recursive' (README, \"Building\")."
+    ( list_tracked "$1/$lt_sub" ) > "$lt_list.files" \
+      || die "could not list the files of the submodule $1/$lt_sub: the archive would miss them."
+    sed "s|^|$lt_sub/|" "$lt_list.files"
+  done < "$lt_list.sub"
+  rm -f "$lt_list" "$lt_list.sub" "$lt_list.files"
+}
+
+# copy_listed DIR TARGET LIST: the files LIST names, relative to DIR,
+# from DIR into TARGET at the same paths. A listed file that's gone
+# (deleted in the working copy) is skipped.
+copy_listed()
+{
+  while IFS= read -r file; do
+    # git lists a submodule it doesn't descend into (one checked out
+    # without "git submodule update --init") as the directory itself.
+    if [ -d "$1/$file" ] && [ ! -L "$1/$file" ]; then
+      die "$file is a submodule git doesn't descend into: run 'git submodule update --init' (README, \"Building\")."
+    fi
+    if [ -e "$1/$file" ] || [ -L "$1/$file" ]; then
+      ( cd "$1" && cp -P --parents -- "$file" "$2/" )
+    fi
+  done < "$3"
+}
+
+if [ "$mode" = git ]; then
+  list_tracked . > "$work/package-files"
+  # What git doesn't track isn't packed: a release made before the
+  # first commit, or with a new file not added yet, would
+  # leave it out, and the archive wouldn't build. Ignored files
+  # (build/, cache/, release/ in a package's .gitignore) aren't listed.
+  git ls-files --others --exclude-standard > "$work/untracked"
+  if [ -s "$work/untracked" ]; then
+    say "WARNING: $(wc -l < "$work/untracked" | tr -d ' ') file(s) git doesn't track are left out of the archive (git add them, or list them in .gitignore):"
+    head -n 10 "$work/untracked" | sed 's/^/  /'
+    [ "$(wc -l < "$work/untracked")" -le 10 ] || echo "  ..."
+  fi
+  # A new package's first make can come before its first commit:
+  # describe has nothing to name then.
+  package_line="git $(git describe --always --dirty --abbrev=12 2> /dev/null || echo 'no commit yet')"
+else
+  section "$FILES" tcz-sources.txt | sed 's/^  [0-9a-f]*  //' > "$work/package-files"
+  package_line=$(sed -n 's/^package files  //p' tcz-sources.txt)
+fi
+copy_listed . "$dest" "$work/package-files"
+
+# The kit, when the package's files don't hold it.
+kit_real=$(cd "$kit" && pwd -P)
+here_real=$(pwd -P)
+kit_replaced=""
+case $kit_real/ in
+  "$here_real"/*)
+    kit_note="in the package's files ($(printf '%s' "${kit_real#"$here_real"/}"))"
+    if [ "$mode" = git ]; then
+      kit_line="git $(git -C "$kit" describe --always --dirty --abbrev=12 2> /dev/null || echo unknown), $kit_note"
+    else
+      kit_line=$(sed -n 's/^tcz-kit        //p' tcz-sources.txt)
+    fi ;;
+  *)
+    git -C "$kit" rev-parse --is-inside-work-tree > /dev/null 2>&1 \
+      || die "the kit, $kit, isn't a git working copy: its files can't be told apart."
+    # Its own files only: what the package's kit/ had and this kit
+    # doesn't mustn't stay.
+    if [ -e "$dest/kit" ]; then
+      kit_replaced=yes
+      kit_note="under kit/, in place of the package's own (built with KIT=$kit)"
+    else
+      kit_note="under kit/ (the package includes it from $kit)"
+    fi
+    rm -rf "$dest/kit"
+    mkdir -p "$dest/kit"
+    list_tracked "$kit" > "$work/kit-files"
+    copy_listed "$kit" "$dest/kit" "$work/kit-files"
+    kit_line="git $(git -C "$kit" describe --always --dirty --abbrev=12 2> /dev/null || echo unknown), $kit_note" ;;
+esac
+
+# The downloads, without what tcz-fetch and tcz-crates leave behind.
+: > "$work/download-files"
+for source in "$@"; do
+  find "$source" \( -type f -o -type l \) ! -name '*.part' ! -name '*.rejected' >> "$work/download-files"
+done
+sort -u "$work/download-files" -o "$work/download-files"
+copy_listed . "$dest" "$work/download-files"
+
+# hash_lines LIST: "  SHA256  PATH" for each path in LIST, relative to
+# $dest; for a link, the sha256 of where it points.
+hash_lines()
+{
+  while IFS= read -r file; do
+    if [ -L "$dest/$file" ]; then
+      hash=$(printf '%s' "$(readlink "$dest/$file")" | sha256sum | cut -d ' ' -f 1)
+    else
+      hash=$(sha256_of "$dest/$file")
+    fi
+    echo "  $hash  $file"
+  done < "$1"
+}
+( cd "$dest" && find . \( -type f -o -type l \) | sed 's|^\./||' | sort ) > "$work/all-files"
+grep -vxF -f "$work/download-files" "$work/all-files" | grep -vx 'tcz-sources.txt' > "$work/other-files" || true
+hash_lines "$work/download-files" > "$work/downloads"
+hash_lines "$work/other-files" > "$work/files"
+
+# "  MD5  DIR/NAME.tcz" for each extension in each --local DIR. In an
+# unpacked archive, a DIR that isn't there keeps the archive's lines:
+# make sources alone needs no other release.
+: > "$work/locals"
+for dir in $locals; do
+  dir=${dir%/}
+  if [ -d "$dir" ]; then
+    for tcz in "$dir"/*.tcz; do
+      [ -f "$tcz" ] || continue
+      echo "  $(md5sum "$tcz" | cut -d ' ' -f 1)  $tcz"
+    done
+  elif [ "$mode" = archive ]; then
+    section "$LOCALS" tcz-sources.txt | awk -v prefix="$dir/" 'index(substr($0, 37), prefix) == 1'
+  else
+    echo "  (none: $dir isn't there)"
+  fi
+done | sort -k 2 >> "$work/locals"
+
+# write_text [CHANGES]: tcz-sources.txt.
+write_text()
+{
+  echo "$name $version: the sources its extensions were built from"
+  echo
+  echo "package files  $package_line"
+  echo "tcz-kit        $kit_line"
+  if [ -n "${1:-}" ]; then
+    echo
+    echo "Rebuilt without git, from the archive these lines describe."
+    echo "What differs from it:"
+    cat "$1"
+  fi
+  echo
+  if [ -s "$work/downloads" ]; then
+    echo "$DOWNLOADS"
+    cat "$work/downloads"
+  else
+    echo "No downloads listed (SOURCE_FILES is empty)."
+  fi
+  echo
+  if [ -s "$work/locals" ]; then
+    echo "$LOCALS"
+    cat "$work/locals"
+    echo
+  fi
+  echo "To build: make (README.md says what it needs). Run here, where"
+  echo "there's no git, it packs the files listed below again: with no"
+  echo "change, into the same archive."
+  echo
+  echo "$FILES"
+  cat "$work/files"
+}
+
+if [ "$mode" = git ]; then
+  write_text > "$dest/tcz-sources.txt"
+else
+  # What differs from the archive: files changed, missing or added,
+  # downloads included.
+  { section "$DOWNLOADS" tcz-sources.txt; section "$LOCALS" tcz-sources.txt; section "$FILES" tcz-sources.txt; } > "$work/old"
+  cat "$work/downloads" "$work/locals" "$work/files" > "$work/new"
+  awk '
+    { hash = $1; path = $0; sub(/^  [0-9a-f]*  /, "", path) }
+    FILENAME == ARGV[1] { old[path] = hash; next }
+    { new[path] = hash; if (!(path in old)) print "  added    " path; else if (old[path] != hash) print "  changed  " path }
+    END { for (path in old) if (!(path in new)) print "  missing  " path }' \
+    "$work/old" "$work/new" | sort -k 2 > "$work/changes"
+  if [ -s "$work/changes" ] || [ -n "$kit_replaced" ]; then
+    [ -z "$kit_replaced" ] || kit_line="$kit_line; the archive had $(sed -n 's/^tcz-kit        //p' tcz-sources.txt)"
+    write_text "$work/changes" > "$dest/tcz-sources.txt"
+  else
+    cp tcz-sources.txt "$dest/tcz-sources.txt"
+  fi
+fi
+
+mkdir -p "$(dirname "$out")"
+# --format=gnu: no pax headers, which would carry the build's times.
+tar --sort=name --format=gnu --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
+  --mode='u+rwX,go+rX,go-w' -C "$work" -cf - "$top" | gzip -n -9 > "$out.part"
+mv "$out.part" "$out"
+say "$out: $(du -h "$out" | cut -f 1), sha256 $(sha256_of "$out")"

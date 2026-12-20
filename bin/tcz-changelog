@@ -1,0 +1,82 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Read a package's change log: info/changelog.txt.
+#
+# The change log has one line per release, oldest first, each
+# starting with its date and ending with its version:
+#
+#   2026/12/05 First version, 2.106.0
+#   2027/01/15 Updated 2.106.0 -> 2.107.0
+#
+# It becomes the Change-log and Current fields of the .tcz.info
+# (tcz-companions), and its newest date is the build's timestamp:
+#
+#   tcz-changelog epoch CHANGELOG
+#       Prints the newest line's date as seconds since 1970 (UTC
+#       midnight). tcz.mk exports it as SOURCE_DATE_EPOCH, the
+#       variable reproducible-builds.org standardized: every file
+#       in the .tcz gets that time, and so does anything else that
+#       records a date (gh puts it in "gh --version"). Building the
+#       same release twice then gives byte-for-byte the same files.
+#
+#   tcz-changelog check CHANGELOG VERSION
+#       Fails unless the newest line ends with VERSION. Adding that
+#       line is the one manual step of a release; this catches
+#       forgetting it.
+#
+# usage: tcz-changelog epoch CHANGELOG
+#        tcz-changelog check CHANGELOG VERSION
+##################################################################
+
+set -eu
+PROG='tcz-changelog'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+usage()
+{
+  die "usage: tcz-changelog epoch CHANGELOG
+       tcz-changelog check CHANGELOG VERSION"
+}
+
+# newest_line CHANGELOG: the last non-empty line.
+newest_line()
+{
+  [ -f "$1" ] || die "$1 is missing."
+  line=$(grep -v '^[[:space:]]*$' "$1" | tail -n 1)
+  [ -n "$line" ] || die "$1 is empty."
+  echo "$line"
+}
+
+epoch()
+{
+  line=$(newest_line "$1")
+  day=${line%% *}
+  case $day in
+    [0-9][0-9][0-9][0-9]/[0-1][0-9]/[0-3][0-9]) ;;
+    *) die "the newest line of $1 doesn't start with a YYYY/MM/DD date:
+  $line" ;;
+  esac
+  date -u -d "$(echo "$day" | tr / -) 00:00:00" +%s
+}
+
+check()
+{
+  line=$(newest_line "$1")
+  [ "${line##* }" = "$2" ] || die "the newest line of $1 is about '${line##* }', not $2:
+  $line
+Add a line for $2 at the end, for example:
+  $(date -u +%Y/%m/%d) Updated ${line##* } -> $2"
+  say "$1 ends with $2: ok"
+}
+
+[ $# -ge 2 ] || usage
+case $1 in
+  epoch) [ $# -eq 2 ] || usage; epoch "$2" ;;
+  check) [ $# -eq 3 ] || usage; check "$2" "$3" ;;
+  *) usage ;;
+esac

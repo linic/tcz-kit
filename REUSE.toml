@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+#
+# Licence and copyright of the files that carry no header of their
+# own (README, "Licence"). "reuse lint" (make lint) reads it.
+
+version = 1
+
+# Data with no comment syntax, or one that Tiny Core's tools would
+# read as data: a .dep line, an .info field, a change log line.
+[[annotations]]
+path = [
+  ".gitignore",
+  "changelog.txt",
+  "examples/hello/info/**",
+]
+SPDX-FileCopyrightText = "2026 linic <linic@hotmail.ca>"
+SPDX-License-Identifier = "GPL-2.0-or-later"

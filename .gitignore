@@ -1,0 +1,5 @@
+# What tcz.mk generates and downloads, in any package directory.
+build/
+cache/
+release/
+*.swp

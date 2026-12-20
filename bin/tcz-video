@@ -1,0 +1,124 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Make an MP4 of a recorded QEMU test: the frames tcz-qemu took with
+# TCZ_QEMU_RECORD=DIR (QEMU_RECORD in config.mk; "make qemu-video"
+# does both). Each frame is shown for as long as it was on the screen
+# (frames.txt's times), and the test's sections (chapters.txt: the
+# serial log's "== " lines) become the video's chapters, which players
+# list and jump to.
+#
+# Why: a video shows what a test did between its screenshots: a car
+# driving, a menu opening, where it went wrong. By hand it takes a
+# second QEMU monitor, a loop sending screendump, then ffmpeg: the
+# kit does those steps (tcz-qemu records, this makes the video).
+#
+# How: ffmpeg's concat demuxer reads a list of the frames, each with
+# its duration ("file" then "duration" lines). The text console is
+# 720x400 and Xvesa 800x600 (or the test's size), so every frame is
+# scaled to fit the largest, keeping its proportions, on black. The
+# video is then 25 frames a second (each picture repeated for as long
+# as it lasts), H.264 if this ffmpeg has libx264, MPEG-4 otherwise,
+# in yuv420p, which every player reads. The chapters go in through an
+# FFMETADATA file.
+#
+# A frame's size is read from its PNG header (bytes 16 to 23: width
+# and height, big-endian), with od.
+#
+# Runs on the build machine; needs ffmpeg (sudo apt-get install
+# ffmpeg), od and awk.
+#
+# usage: tcz-video FRAMES_DIR OUTPUT.mp4
+##################################################################
+
+set -eu
+PROG='tcz-video'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+[ $# -eq 2 ] || die "usage: tcz-video FRAMES_DIR OUTPUT.mp4"
+frames_dir=$(cd "$1" 2> /dev/null && pwd) || die "$1 is not a directory."
+output=$2
+need ffmpeg ffmpeg
+[ -s "$frames_dir/frames.txt" ] || die "$frames_dir/frames.txt is missing or empty: record with QEMU_RECORD (tcz-qemu)."
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# The largest width and height, made even (yuv420p halves both).
+size=$(while read -r _ file; do
+  od -A n -t u1 -j 16 -N 8 "$frames_dir/$file"
+done < "$frames_dir/frames.txt" | awk '
+  {
+    w = (($1 * 256 + $2) * 256 + $3) * 256 + $4
+    h = (($5 * 256 + $6) * 256 + $7) * 256 + $8
+    if (w > width) width = w
+    if (h > height) height = h
+  }
+  END { printf "%d %d", width + width % 2, height + height % 2 }')
+width=${size% *}
+height=${size#* }
+if [ "$width" -eq 0 ] || [ "$height" -eq 0 ]; then
+    die "no PNG frame in $frames_dir could be read."
+fi
+
+# The concat list: each frame and how long it stays, until the next
+# one; the last as long as the one before it. (Older advice names the
+# last file twice, for an ffmpeg that ignored the last duration: 6.1
+# honours it, and the copy made the video a second too long.)
+awk -v dir="$frames_dir" '
+  { n++; time[n] = $1; file[n] = $2 }
+  END {
+    print "ffconcat version 1.0"
+    for (i = 1; i <= n; i++) {
+      if (i < n) d = time[i + 1] - time[i]
+      else if (n > 1) d = time[n] - time[n - 1]
+      else d = 0.125
+      if (d <= 0) d = 0.001
+      printf "file '%s/%s'\nduration %.3f\n", dir, file[i], d
+    }
+    printf "%.3f\n", time[n] + d > "/dev/stderr"
+  }' "$frames_dir/frames.txt" > "$work/list.txt" 2> "$work/length"
+length=$(cat "$work/length")
+
+# The chapters: each from its time to the next one's, the last to the
+# end. FFMETADATA escapes = ; # \ and newlines with a backslash.
+{
+  echo ';FFMETADATA1'
+  if [ -s "$frames_dir/chapters.txt" ]; then
+    awk -v length_s="$length" '
+      { n++; start[n] = $1; t = $0; sub(/^[^ ]* /, "", t); title[n] = t }
+      END {
+        for (i = 1; i <= n; i++) {
+          end = i < n ? start[i + 1] : length_s
+          if (end <= start[i]) continue
+          t = title[i]
+          gsub(/\\/, "\\\\", t); gsub(/=/, "\\=", t); gsub(/;/, "\\;", t); gsub(/#/, "\\#", t)
+          printf "[CHAPTER]\nTIMEBASE=1/1000\nSTART=%d\nEND=%d\ntitle=%s\n", start[i] * 1000, end * 1000, t
+        }
+      }' "$frames_dir/chapters.txt"
+  fi
+} > "$work/chapters.txt"
+chapters=$(grep -c '^\[CHAPTER\]' "$work/chapters.txt" || true)
+
+if ffmpeg -hide_banner -encoders 2> /dev/null | grep -q ' libx264 '; then
+  set -- -c:v libx264 -preset veryfast -crf 23
+else
+  set -- -c:v mpeg4 -q:v 3
+fi
+
+mkdir -p "$(dirname "$output")"
+# -safe 0: the list names files by absolute path. -map_chapters 1: the
+# chapters from the second input. +faststart: the index first, so a
+# browser plays it before it's all downloaded.
+if ! ffmpeg -hide_banner -loglevel error -y \
+  -f concat -safe 0 -i "$work/list.txt" -f ffmetadata -i "$work/chapters.txt" \
+  -map 0:v -map_metadata 1 -map_chapters 1 \
+  -vf "scale=$width:$height:force_original_aspect_ratio=decrease,pad=$width:$height:(ow-iw)/2:(oh-ih)/2,format=yuv420p" \
+  -r 25 "$@" -movflags +faststart "$output"; then
+  die "ffmpeg couldn't make $output."
+fi
+say "$output: $(wc -l < "$frames_dir/frames.txt") frames, ${width}x$height, $length s, $chapters chapters"

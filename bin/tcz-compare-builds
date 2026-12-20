@@ -1,0 +1,150 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Compare two builds of one package, made the same way in two compile
+# images ("make compare-bases"): the .tcz files of OUT_A and OUT_B by
+# md5, and, for each extension that differs, its staged trees
+# (STAGE_A/NAME, STAGE_B/NAME) file by file, with cmp. Prints what
+# differs and fails; prints one line and succeeds when every .tcz is
+# the same.
+#
+# Two compiles in two images that hold the same compiler, binutils
+# and headers (the same official extensions) differ only by what they
+# read from the image's own libraries (libc.so.6, libstdc++, libgcc_s,
+# zlib, ld-linux...) and what configure's test programs ran with. So
+# the same .tcz from both says the image's own libraries changed
+# nothing in the package (docs/decisions.md, 13). For an ELF file that
+# differs, it also says which of its sections do (with binutils'
+# readelf and objcopy, when there): the same .text, .rodata and .data
+# with other .dynstr or .dynsym is the linker reading another
+# libstdc++ or libc, not other code.
+#
+# Runs on the build machine; needs md5sum and cmp, and binutils for the
+# section report.
+#
+# usage: tcz-compare-builds OUT_A STAGE_A OUT_B STAGE_B
+##################################################################
+
+set -eu
+PROG='tcz-compare-builds'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+[ $# -eq 4 ] || die "usage: tcz-compare-builds OUT_A STAGE_A OUT_B STAGE_B"
+out_a=$1
+stage_a=$2
+out_b=$3
+stage_b=$4
+for d in "$out_a" "$out_b"; do
+  [ -d "$d" ] || die "$d: no such directory (build it first)."
+done
+need md5sum coreutils
+need cmp diffutils
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# files DIR: DIR's files and links, relative to it, sorted.
+files()
+{
+  (cd "$1" && find . \( -type f -o -type l \) | sed 's|^\./||' | LC_ALL=C sort)
+}
+
+# is_elf FILE: its first four bytes are "\177ELF".
+is_elf()
+{
+  [ "$(od -A n -t x1 -N 4 "$1" | tr -d ' \n')" = 7f454c46 ]
+}
+
+# elf_sections FILE: its section names, one per line, in file order
+# (readelf -SW prints "[ N] NAME TYPE ...": the field after "]").
+elf_sections()
+{
+  readelf -SW "$1" | sed -n 's/^ *\[ *[0-9]*\] *\([^ ]*\).*/\1/p' | grep -v '^$' || true
+}
+
+# elf_report A B: for two ELF files that differ, which sections differ,
+# so a reader can tell a change in the code (.text), its constants
+# (.rodata) or its data (.data) from one in the tables the linker
+# writes (.dynstr, .dynsym, .gnu.version_r), which follow what the
+# compile image's own libraries export. Each section is dumped with
+# objcopy --dump-section, which works for every kind of section, and
+# compared with cmp.
+elf_report()
+{
+  elf_sections "$1" > "$work/sa"
+  elf_sections "$2" > "$work/sb"
+  if ! cmp -s "$work/sa" "$work/sb"; then
+    echo "    their sections aren't the same list:"
+    LC_ALL=C diff "$work/sa" "$work/sb" | sed -n 's/^< /      only in the first build: /p; s/^> /      only in the second build: /p'
+  fi
+  changed=
+  while read -r section; do
+    # .bss and the like have no bytes in the file: nothing to dump.
+    rm -f "$work/da" "$work/db"
+    objcopy --dump-section "$section=$work/da" "$1" "$work/x" 2> /dev/null || continue
+    objcopy --dump-section "$section=$work/db" "$2" "$work/x" 2> /dev/null || continue
+    if [ ! -f "$work/da" ] || [ ! -f "$work/db" ]; then continue; fi
+    cmp -s "$work/da" "$work/db" || changed="$changed $section"
+  done < "$work/sa"
+  if [ -z "$changed" ] && cmp -s "$work/sa" "$work/sb"; then
+    echo "    every section the same: only the headers differ (where sections sit)"
+    return
+  fi
+  [ -z "$changed" ] || echo "    sections that differ:$changed"
+  case " $changed " in
+    *" .text "*|*" .rodata "*|*" .data "*) ;;
+    *) echo "    (the code, .text, its constants, .rodata, and its data, .data, are the same)" ;;
+  esac
+}
+
+differ=0
+compared=0
+for tcz in "$out_a"/*.tcz; do
+  [ -e "$tcz" ] || die "no .tcz in $out_a."
+  name=$(basename "$tcz" .tcz)
+  compared=$((compared + 1))
+  if [ ! -f "$out_b/$name.tcz" ]; then
+    echo "MISSING: $name.tcz is in $out_a, not in $out_b"
+    differ=$((differ + 1))
+    continue
+  fi
+  if [ "$(md5_of "$tcz")" = "$(md5_of "$out_b/$name.tcz")" ]; then
+    echo "same: $name.tcz"
+    continue
+  fi
+  differ=$((differ + 1))
+  echo "DIFFERENT: $name.tcz"
+  # A versioned name (NAME-VERSION.tcz) is a hard link to NAME.tcz:
+  # its staged tree is NAME's, compared once.
+  if [ ! -d "$stage_a/$name" ] || [ ! -d "$stage_b/$name" ]; then
+    continue
+  fi
+  files "$stage_a/$name" > "$work/a"
+  files "$stage_b/$name" > "$work/b"
+  LC_ALL=C comm -23 "$work/a" "$work/b" | sed "s|^|  only in the first build: /|"
+  LC_ALL=C comm -13 "$work/a" "$work/b" | sed "s|^|  only in the second build: /|"
+  LC_ALL=C comm -12 "$work/a" "$work/b" | while read -r f; do
+    if [ -L "$stage_a/$name/$f" ] || [ -L "$stage_b/$name/$f" ]; then
+      [ "$(readlink "$stage_a/$name/$f")" = "$(readlink "$stage_b/$name/$f")" ] \
+        || echo "  a link that points elsewhere: /$f"
+    elif ! cmp -s "$stage_a/$name/$f" "$stage_b/$name/$f"; then
+      echo "  differs: /$f"
+      if is_elf "$stage_a/$name/$f" && is_elf "$stage_b/$name/$f" && command -v objcopy > /dev/null 2>&1; then
+        elf_report "$stage_a/$name/$f" "$stage_b/$name/$f"
+      fi
+    fi
+  done
+done
+
+if [ "$differ" -ne 0 ]; then
+  die "$differ of $compared .tcz file(s) differ between the two builds ($out_a, $out_b).
+First check that both compiles loaded the same extensions: tce-load -wi
+in a Dockerfile takes what the mirror has that minute, so a package that
+wants it sure pins its compile extensions with IMAGE_TCZ. Then each file
+above is a finding about the two images' own libraries."
+fi
+say "the two builds made the same $compared .tcz file(s)."

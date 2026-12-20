@@ -1,0 +1,164 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Apply Tiny Core's packaging rules to a staged tree, before it is
+# squashed into NAME.tcz (tcz-squash).
+#
+# ROOT is a directory laid out like / : ROOT/usr/local/bin/gh ends
+# up as /usr/local/bin/gh. The package's "stage" step fills it.
+# This script changes ROOT in place:
+#
+#   1. Modes. Directories 755. Files the package made executable
+#      (any x bit) 755, every other file 644. That's what Tiny
+#      Core's checker, submitqc, asks for. Owners don't matter
+#      here: tcz-squash records every file as root's.
+#
+#   2. The startup script, if there is one. tce-load runs
+#      /usr/local/tce.installed/NAME as root after loading NAME.tcz.
+#      Tiny Core allows exactly one file in that directory, named
+#      after the extension, and wants the directory and the script
+#      at 775 (tcz-squash also gives them the staff group).
+#
+#   3. Stripping. ELF files that still have a symbol table or
+#      debugging information are stripped. Already stripped files
+#      are left byte for byte as they are (a Go binary built with
+#      -ldflags "-s -w", for example: strip would rewrite it for
+#      nothing). With --keep-symbols DIR, each file is copied to
+#      DIR first, at its path in ROOT (DIR/usr/local/bin/foo): the
+#      unstripped copies a release keeps beside its extensions, for
+#      gdb on a core dump and to scan them again (tcz-symbols).
+#
+# It also warns about files outside /usr/local, where Tiny Core
+# extensions normally don't install anything.
+#
+# With --meta, ROOT is a meta extension's: an extension that installs
+# nothing and only brings others, through its .dep. It must hold one
+# thing, an empty usr/ directory (tcz.mk makes it): Tiny Core's
+# checker, submitqc, refuses an image with nothing in it, and
+# tce-load unmounts an extension right after loading it when it has
+# at most one entry, so a meta extension doesn't keep a loop device.
+# Anything else in ROOT stops the script. docs/decisions.md, 10.
+#
+# Needs strip and readelf (binutils) only if the tree has ELF files.
+#
+# usage: tcz-normalize [--meta] [--keep-symbols DIR] ROOT NAME
+#   NAME is the extension's name without .tcz, e.g. gh
+##################################################################
+
+set -eu
+PROG='tcz-normalize'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+check_not_empty()
+{
+  [ -d "$root" ] || die "$root is not a directory. The package's stage step should have made it."
+  [ -n "$(find "$root" ! -type d | head -n 1)" ] \
+    || die "$root has no files: nothing to package for $name. If $name only brings other extensions (a meta extension), list it in META_EXTENSIONS."
+}
+
+warn_outside_usr_local()
+{
+  outside=$(cd "$root" && find . ! -type d ! -path './usr/local/*' | sed 's|^\.||')
+  if [ -n "$outside" ]; then
+    say "warning: $name installs files outside /usr/local:"
+    echo "$outside" | sed 's/^/  /'
+  fi
+}
+
+set_modes()
+{
+  # g-s: a build directory under a setgid parent (Tiny Core's
+  # /home/tc is one) gives every new directory the setgid bit
+  # (drwxr-sr-x). GNU chmod 755 keeps that bit on directories and
+  # busybox chmod clears it; asking for g-s works with both.
+  find "$root" -type d -exec chmod 755 {} + -exec chmod g-s {} +
+
+  # Executable files first, so the second find can tell them apart.
+  find "$root" -type f \( -perm -u=x -o -perm -g=x -o -perm -o=x \) -exec chmod 755 {} +
+  find "$root" -type f ! -perm 755 -exec chmod 644 {} +
+}
+
+check_startup_script()
+{
+  scripts=$(startup_scripts_of "$root")
+  [ -n "$scripts" ] || return 0
+
+  [ "$scripts" = "$name" ] || die "usr/local/tce.installed/ must hold exactly one file, named $name
+(tce-load only runs the one named after the extension). It holds:
+$(echo "$scripts" | sed 's/^/  /')"
+  [ -f "$root/usr/local/tce.installed/$name" ] \
+    || die "usr/local/tce.installed/$name must be a regular file."
+
+  chmod 775 "$root/usr/local/tce.installed" "$root/usr/local/tce.installed/$name"
+  say "startup script: usr/local/tce.installed/$name"
+}
+
+strip_binaries()
+{
+  find "$root" -type f | while read -r file; do
+    is_elf "$file" || continue
+    need readelf binutils
+    if has_symbols "$file"; then
+      need strip binutils
+      if [ -n "$keep" ]; then
+        copy=$keep/${file#"$root"/}
+        mkdir -p "$(dirname "$copy")"
+        cp -p "$file" "$copy"
+      fi
+      before=$(wc -c < "$file")
+      strip --strip-unneeded "$file"
+      after=$(wc -c < "$file")
+      say "stripped ${file#"$root"/}: $before -> $after bytes"
+    else
+      say "already stripped: ${file#"$root"/}"
+    fi
+  done
+}
+
+# check_meta: ROOT holds an empty usr/ and nothing else.
+check_meta()
+{
+  [ -d "$root" ] || die "$root is not a directory. tcz.mk makes it for a meta extension."
+  entries=$(cd "$root" && find . -mindepth 1 | sed 's|^\./||' | sort)
+  if [ "$entries" != usr ] || [ ! -d "$root/usr" ]; then
+    die "$name is a meta extension (META_EXTENSIONS): it installs nothing, so
+$root must hold only an empty usr/ directory. It holds:
+$(printf '%s\n' "$entries" | sed 's/^/  /')
+Stage nothing for $name; give it a .dep instead."
+  fi
+  chmod 755 "$root" "$root/usr"
+  chmod g-s "$root" "$root/usr"
+  say "meta extension: an empty /usr and nothing else"
+}
+
+usage='usage: tcz-normalize [--meta] [--keep-symbols DIR] ROOT NAME'
+meta=no
+keep=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --meta) meta=yes; shift ;;
+    --keep-symbols)
+      [ $# -ge 2 ] || die "$usage"
+      keep=$2
+      shift 2 ;;
+    *) break ;;
+  esac
+done
+[ $# -eq 2 ] || die "$usage"
+root=$1
+name=$2
+
+if [ "$meta" = yes ]; then
+  check_meta
+  exit 0
+fi
+
+check_not_empty
+warn_outside_usr_local
+set_modes
+check_startup_script
+strip_binaries

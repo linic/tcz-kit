@@ -1,0 +1,127 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Boot COUNT Tiny Core guests at once, each "tcz-qemu test" with the
+# same test disk, on one emulated Ethernet, so a package's test can
+# send real datagrams from one machine to another (a game's
+# multiplayer, a client and its server). "make qemu-test-peers" runs
+# it (docs/testing-in-qemu.md, "Several machines").
+#
+# The network: QEMU's socket network, UDP multicast on this host's
+# loopback (tcz-qemu, 8): every guest's e1000 card sends its frames to
+# one GROUP:PORT and hears everyone's, like computers on one hub. No
+# root, no bridge, no tap device, nothing on the LAN (127.0.0.1 only).
+# GROUP and PORT are picked at random for each run, in the range kept
+# for local use (239.255.0.0/16), so two runs at once on one host,
+# two packages' tests say, don't hear each other.
+#
+# Inside, guest N is 10.0.50.N/24 (and fd50::N/64 when the test loads
+# the ipv6 module): guest/bootlocal.sh sets it, guest/run.sh says it,
+# checks that every other guest answers a ping, and the guests'
+# tests meet at named points with tcz_peers_wait (guest/tcz-peers.sh).
+#
+# Each guest has its own directory in OUT_DIR:
+#
+#   OUT_DIR/peer-N/output.txt   what tcz-qemu printed: run.sh's output
+#   OUT_DIR/peer-N/serial.log   its serial console
+#   OUT_DIR/peer-N/artifacts/   the files its test left
+#   OUT_DIR/peer-N/audio.wav    with TCZ_QEMU_AUDIO_WAV set (any value)
+#   OUT_DIR/shared/             the meeting points (tcz-qemu's peers-wait)
+#
+# and with TCZ_QEMU_RECORD=DIR, its frames in DIR/peer-N/. Prints each
+# guest's output in turn, then one line a guest, and exits with 0 when
+# every guest's test passed, else the first failure's status.
+#
+# usage: tcz-qemu-peers COUNT KERNEL INITRD CPU RAM_MB DISK_DIR TIMEOUT_SECONDS OUT_DIR
+##################################################################
+
+set -eu
+PROG='tcz-qemu-peers'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+[ $# -eq 8 ] || die "usage: tcz-qemu-peers COUNT KERNEL INITRD CPU RAM_MB DISK_DIR TIMEOUT_SECONDS OUT_DIR"
+count=$1
+kernel=$2
+initrd=$3
+cpu=$4
+ram_mb=$5
+disk_dir=$6
+timeout_seconds=$7
+out_dir=$8
+case $count in
+  '' | *[!0-9]*) die "COUNT must be a number of guests, 2 or more, not '$count'." ;;
+esac
+if [ "$count" -lt 2 ] || [ "$count" -gt 200 ]; then
+  die "COUNT must be 2 to 200 guests, not $count."
+fi
+[ -d "$disk_dir" ] || die "$disk_dir is not a directory."
+
+# A random group and port: 239.255.X.Y, 20000 to 59999 (od reads
+# /dev/urandom's bytes as numbers; any POSIX system has both).
+random()
+{
+  od -A n -t u2 -N 2 /dev/urandom | tr -d ' '
+}
+group=239.255.$(($(random) % 256)).$(($(random) % 254 + 1))
+port=$(($(random) % 40000 + 20000))
+
+rm -rf "$out_dir"
+mkdir -p "$out_dir/shared"
+say "$count guests on one emulated Ethernet (UDP multicast $group:$port on 127.0.0.1); each in $out_dir/peer-N/"
+
+pids=""
+peer=1
+while [ "$peer" -le "$count" ]; do
+  dir=$out_dir/peer-$peer
+  mkdir -p "$dir"
+  record=""
+  [ -z "${TCZ_QEMU_RECORD:-}" ] || record=$TCZ_QEMU_RECORD/peer-$peer
+  audio=""
+  [ -z "${TCZ_QEMU_AUDIO_WAV:-}" ] || audio=$dir/audio.wav
+  # Absolute: tcz-qemu runs where make does, but say so anyway.
+  TCZ_QEMU_PEER=$peer TCZ_QEMU_PEERS=$count TCZ_QEMU_PEERS_NET=$group:$port \
+    TCZ_QEMU_PEERS_DIR=$(cd "$out_dir/shared" && pwd) \
+    TCZ_QEMU_RECORD=$record TCZ_QEMU_AUDIO_WAV=$audio \
+    "$KIT_DIR/bin/tcz-qemu" test "$kernel" "$initrd" "$cpu" "$ram_mb" "$disk_dir" peers \
+    "$timeout_seconds" "$dir/serial.log" "$dir/artifacts" > "$dir/output.txt" 2>&1 &
+  pids="$pids $!"
+  peer=$((peer + 1))
+done
+say "booted; follow one with: tail -f $out_dir/peer-1/serial.log"
+
+# Stop them all if this script is stopped (Ctrl-C): each tcz-qemu
+# stops its own QEMU.
+# shellcheck disable=SC2086 # one argument per process ID
+trap 'kill $pids 2> /dev/null' INT TERM
+
+peer=1
+first_failure=0
+summary=""
+for pid in $pids; do
+  status=0
+  wait "$pid" || status=$?
+  if [ "$status" -eq 0 ]; then
+    line="peer $peer: passed"
+  else
+    line="peer $peer: FAILED (status $status)"
+    [ "$first_failure" -ne 0 ] || first_failure=$status
+  fi
+  summary="$summary
+$line"
+  peer=$((peer + 1))
+done
+
+peer=1
+while [ "$peer" -le "$count" ]; do
+  echo
+  echo "======== peer $peer of $count ($out_dir/peer-$peer/output.txt)"
+  cat "$out_dir/peer-$peer/output.txt"
+  peer=$((peer + 1))
+done
+echo
+say "results:$summary"
+exit "$first_failure"

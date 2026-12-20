@@ -1,0 +1,69 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Download the kernel and root filesystem of a system made like Tiny
+# Core but not Tiny Core's own (millicore, unofficial-microcore), for
+# tcz-qemu: the same two files tcz-get-tinycore gets for the official
+# release, from a list of pinned downloads instead of Tiny Core's
+# mirrors.
+#
+# Why: a package for another kernel, such as module extensions for
+# millicore's 7.3.9-millicore, can only be tested on that kernel.
+# Modules load only into the kernel they were built for.
+#
+# SOURCES is a file of "FILE SHA256 URL [MIRROR...]" lines, the format
+# of core-kit's sources.txt (tcz-fetch tries the URLs in order and
+# keeps only the pinned bytes); "#" starts a comment:
+#
+#   vmlinuz    92f1...  https://gitlab.com/.../17.1-1/downloads/vmlinuz
+#   rootfs.gz  b11a...  https://gitlab.com/.../17.1-1/downloads/rootfs.gz
+#   modules.gz c5de...  https://gitlab.com/.../17.1-1/downloads/modules.gz
+#
+# The line for "vmlinuz" is the kernel. Every other line is a piece of
+# the root filesystem, in the order given: Linux unpacks several
+# gzipped cpio archives one after the other (Tiny Core's own boot
+# loader passes rootfs.gz and modules.gz the same way), so DEST_DIR's
+# core.gz is the pieces put end to end, which tcz-qemu boots like
+# Tiny Core's core.gz. A URL can be a file:// one, for files built on
+# this machine.
+#
+# usage: tcz-get-boot SOURCES DEST_DIR
+#   writes DEST_DIR/vmlinuz and DEST_DIR/core.gz
+##################################################################
+
+set -eu
+PROG='tcz-get-boot'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+[ $# -eq 2 ] || die "usage: tcz-get-boot SOURCES DEST_DIR"
+sources=$1
+dest_dir=$2
+[ -f "$sources" ] || die "$sources doesn't exist (TC_BOOT_SOURCES)."
+mkdir -p "$dest_dir/pieces"
+
+# Each line: download (or find already there) the file, then note it.
+: > "$dest_dir/pieces.txt"
+grep -v -e '^#' -e '^[[:space:]]*$' "$sources" | while read -r file sha256 url mirrors; do
+  [ -n "$url" ] || die "$sources: '$file' has no URL (FILE SHA256 URL [MIRROR...])."
+  # shellcheck disable=SC2086 # mirrors: one word each, on purpose
+  "$KIT_DIR/bin/tcz-fetch" "$url" "$dest_dir/pieces/$file" "$sha256" $mirrors
+  echo "$file" >> "$dest_dir/pieces.txt"
+done
+
+grep -qx vmlinuz "$dest_dir/pieces.txt" || die "$sources has no line for vmlinuz, the kernel."
+cp "$dest_dir/pieces/vmlinuz" "$dest_dir/vmlinuz.new"
+mv "$dest_dir/vmlinuz.new" "$dest_dir/vmlinuz"
+
+# The root filesystem: every other piece, end to end, in the list's
+# order. Written beside, then renamed: core.gz is never half made.
+: > "$dest_dir/core.gz.new"
+grep -vx vmlinuz "$dest_dir/pieces.txt" | while read -r file; do
+  cat "$dest_dir/pieces/$file" >> "$dest_dir/core.gz.new"
+done
+[ -s "$dest_dir/core.gz.new" ] || die "$sources has no root filesystem: list rootfs.gz (and modules.gz) after vmlinuz."
+mv "$dest_dir/core.gz.new" "$dest_dir/core.gz"
+echo "$PROG: $dest_dir/vmlinuz and core.gz ($(grep -vxc vmlinuz "$dest_dir/pieces.txt") pieces) from $sources"

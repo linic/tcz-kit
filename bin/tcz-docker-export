@@ -1,0 +1,149 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Build a Dockerfile's "export" stage and write its files to OUT_DIR
+# on the build machine. This is how a package compiles a program
+# inside a 32-bit Tiny Core image, so it
+# links against Tiny Core's own libraries, then hands the result to
+# the kit's packaging. protoc-tcz compiles protoc this way.
+#
+# The Dockerfile in CONTEXT must have a stage named "export" that holds
+# only the results, usually the last one:
+#
+#   FROM scratch AS export
+#   COPY --from=compile /home/tc/build/out/ /
+#
+# `docker build --output type=local,dest=OUT_DIR` writes that stage's
+# files straight to OUT_DIR: no container to start, copy from and
+# remove. It needs BuildKit, Docker's default builder since 23.0.
+#
+# Then this script fixes what Docker leaves behind:
+#   - OUT_DIR is emptied first: Docker adds to it, so files from an
+#     earlier build would stay;
+#   - the files belong to whoever ran docker, root with sudo: they're
+#     given back to the user running this script;
+#   - they keep the times they had in the image, which can be older
+#     than the package's inputs, so make would rebuild them on every
+#     run: they get the current time, symbolic links included, without
+#     following them (an absolute link points into the image, not at
+#     this machine).
+#
+# CONTEXT is the directory Docker sees, usually the package's root. A
+# .dockerignore there should let in only what the Dockerfile copies
+# (protoc-tcz's is an allowlist). Each BUILD_ARG is NAME=VALUE,
+# passed as --build-arg.
+#
+# Environment (tcz.mk exports them):
+#   DOCKER              the docker command. Empty or unset: "docker" if
+#                       that can reach the Docker daemon, otherwise
+#                       "sudo docker".
+#   DOCKER_BUILD_FLAGS  more `docker build` options, such as
+#                       --no-cache or --pull
+#   TC_IMAGE            the image to compile in, passed as
+#                       --build-arg TC_IMAGE=... when the Dockerfile
+#                       declares "ARG TC_IMAGE" (docker warns about a
+#                       build argument the Dockerfile doesn't use):
+#
+#                         ARG TC_IMAGE
+#                         FROM ${TC_IMAGE} AS compile
+#
+#   TC_IMAGE_PLATFORM   passed as --platform when set and the
+#                       Dockerfile takes TC_IMAGE: linux/386 for an
+#                       image labelled so (lib/images.mk). A Dockerfile
+#                       with an image of its own gets no --platform.
+#
+# Needs Docker: Debian's docker.io or Docker's own docker-ce.
+# tcz-host-setup doesn't install it, because the two conflict and only
+# you know which one you use.
+#
+# usage: tcz-docker-export OUT_DIR CONTEXT [BUILD_ARG...]
+##################################################################
+
+set -eu
+PROG='tcz-docker-export'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+[ $# -ge 2 ] || die "usage: tcz-docker-export OUT_DIR CONTEXT [BUILD_ARG...]"
+out=$1
+context=$2
+shift 2
+[ -f "$context/Dockerfile" ] || die "$context/Dockerfile is missing."
+
+# Docker copies only from the build context: a Dockerfile that copies
+# kit/ files gets the package's kit/, even when make runs another kit
+# (make KIT=../other-kit). Say so, rather than let a test of a changed
+# kit script pass on the old one.
+if grep -qE '^[[:space:]]*(COPY|ADD)[[:space:]].*kit/' "$context/Dockerfile" \
+  && [ -d "$context/kit" ] \
+  && [ "$(cd "$context/kit" && pwd -P)" != "$(cd "$KIT_DIR" && pwd -P)" ]; then
+  say "note: the Dockerfile copies files from $context/kit/, the package's kit, not from $KIT_DIR, the kit make runs: Docker can't reach outside $context. To try a changed kit script in the image, change it in $context/kit/."
+fi
+
+if [ -z "${DOCKER:-}" ]; then
+  need docker "docker.io (or Docker's docker-ce)"
+  # "docker version" asks the daemon too, so it fails without access,
+  # and when no daemon runs: say which, before a long build fails
+  # halfway (dockerd stopped twice under vanilla-conquer-tcz's task).
+  if docker version > "${TMPDIR:-/tmp}/tcz-docker-version.$$" 2>&1; then
+    DOCKER=docker
+  elif ! grep -qi 'permission denied' "${TMPDIR:-/tmp}/tcz-docker-version.$$" \
+    && grep -qiE 'Cannot connect to the Docker daemon|failed to connect to the docker API' "${TMPDIR:-/tmp}/tcz-docker-version.$$"; then
+    rm -f "${TMPDIR:-/tmp}/tcz-docker-version.$$"
+    die "Docker isn't running: no daemon answers. Start it (sudo systemctl start docker, or sudo dockerd &), then run make again."
+  else
+    DOCKER="sudo docker"
+  fi
+  rm -f "${TMPDIR:-/tmp}/tcz-docker-version.$$"
+fi
+
+# Turn each NAME=VALUE into "--build-arg NAME=VALUE". The for loop
+# reads the arguments once, before "set --" appends to them; then the
+# originals are shifted away.
+count=$#
+for arg in "$@"; do
+  case $arg in
+    *=*) set -- "$@" --build-arg "$arg" ;;
+    *) die "build argument '$arg' isn't NAME=VALUE." ;;
+  esac
+done
+shift "$count"
+
+# The image to compile in, for a Dockerfile that takes it, and that
+# image's platform. Only then: TC_IMAGE_PLATFORM is TC_IMAGE's label
+# (linux/386), and a Dockerfile that compiles in an image of its own
+# (rust-i486's, labelled linux/amd64, through ARG RUST_IMAGE) would get
+# "no match for platform in manifest" with it.
+if grep -qE '^[[:space:]]*ARG[[:space:]]+TC_IMAGE([[:space:]=]|$)' "$context/Dockerfile"; then
+  [ -n "${TC_IMAGE:-}" ] || die "$context/Dockerfile takes TC_IMAGE (ARG TC_IMAGE), and TC_IMAGE is empty: run it from make (tcz.mk sets it), or set it."
+  set -- "$@" --build-arg "TC_IMAGE=$TC_IMAGE"
+  if [ -n "${TC_IMAGE_PLATFORM:-}" ]; then
+    set -- "$@" --platform "$TC_IMAGE_PLATFORM"
+  fi
+fi
+
+rm -rf "$out"
+say "$DOCKER build ... --target export, into $out"
+# DOCKER and DOCKER_BUILD_FLAGS are lists of words: unquoted on purpose.
+# shellcheck disable=SC2086
+$DOCKER build --progress=plain ${DOCKER_BUILD_FLAGS:-} "$@" \
+  --target export --output "type=local,dest=$out" "$context"
+
+uid=$(id -u)
+gid=$(id -g)
+if [ -n "$(find "$out" ! -user "$uid" | head -n 1)" ]; then
+  sudo=""
+  [ "$uid" -eq 0 ] || sudo=sudo
+  $sudo chown -R "$uid:$gid" "$out"
+fi
+# -h: a link gets the time itself. Followed (core-kit's fix, from
+# linux-core's kernel.tclocal), a link whose target is missing makes
+# touch create that target, an empty file inside OUT_DIR for a
+# relative link, or on the build machine for an absolute one where
+# its directory exists; where it doesn't, touch stops the build. An
+# absolute link to an existing file got that file's time changed.
+find "$out" -exec touch -h {} +
+say "wrote $(find "$out" -type f | wc -l) file(s) to $out"

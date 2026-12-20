@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+# Installed as /usr/local/tce.installed/tcz-kit-hello. tce-load runs
+# it as root each time tcz-kit-hello.tcz is loaded, at boot too.
+#
+# A common use: put a default configuration file in place, without
+# replacing one the user already has. (Files under /usr/local/etc
+# that the user changes can be saved with Tiny Core's backup.)
+
+if [ ! -e /usr/local/etc/tcz-kit-hello.conf ]; then
+  mkdir -p /usr/local/etc
+  echo 'greeting=Hello' > /usr/local/etc/tcz-kit-hello.conf
+fi

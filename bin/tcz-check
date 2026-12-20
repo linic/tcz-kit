@@ -1,0 +1,333 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Check DIR/NAME.tcz and its companion files against Tiny Core's
+# rules, without loading it. These are the checks Tiny Core's own
+# checker, submitqc, makes, minus the ones that need root and a
+# loop mount (submitqc mounts the image; this reads it with
+# unsquashfs). If DIR also holds NAME-VERSION.tcz, it is checked too.
+#
+#   squashfs    gzip, 4 KiB blocks, not empty
+#   owners      root:root everywhere; usr/local/tce.installed and
+#   and modes   its one script root:staff 775; other directories
+#               755; files 755 (executable) or 644
+#   stripped    no ELF file with a symbol table or debug info
+#   license     a file under usr/local/share/doc/NAME/ (for NAME-doc,
+#               NAME-dev and NAME-locale, doc/NAME/ is fine too); it
+#               names the one called like a license (COPYING,
+#               LICENSE, UNLICENSE, COPYRIGHT, copyright), and warns
+#               when no file is called that
+#   .info       Title is the file name, Size is `du -h`, the fields
+#               submitqc requires are there, no CRLF line ends
+#   .md5.txt    "<md5>  NAME.tcz", matching the file
+#   .list       exactly the files in the image
+#   .zsync      names this file and has its SHA-1
+#   .dep        one *.tcz per line, not itself, no duplicates
+#
+# With --meta, NAME is a meta extension (tcz.mk's META_EXTENSIONS): it
+# installs nothing and brings other extensions through its .dep. Then
+# the image must hold exactly one empty /usr directory (submitqc
+# refuses an image with nothing in it; tce-load unmounts one with at
+# most one entry right after loading it), there's no license to look
+# for (no software in it: submitqc only warns), and the .dep is
+# required: without one, the extension would do nothing.
+#
+# Every problem is listed before it exits, with status 1 if any.
+# Needs unsquashfs, readelf (binutils), md5sum, sha1sum, du, awk.
+#
+# usage: tcz-check [--meta] DIR NAME VERSION
+##################################################################
+
+set -eu
+PROG='tcz-check'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+failures=0
+
+ok()
+{
+  echo "$PROG: $tcz: ok: $*"
+}
+
+warn()
+{
+  echo "$PROG: $tcz: warning: $*"
+}
+
+fail()
+{
+  echo "$PROG: $tcz: FAILED: $*"
+  failures=$((failures + 1))
+}
+
+check_superblock()
+{
+  superblock=$(unsquashfs -s "$tcz")
+  echo "$superblock" | grep -q '^Compression gzip$' || fail "not gzip-compressed"
+  echo "$superblock" | grep -q '^Block size 4096$' || fail "block size is not 4096"
+  files=$(files_of "$tcz" | wc -l)
+  if [ "$meta" = yes ]; then
+    # Every entry, directories included: the root, then squashfs-root/usr.
+    entries=$(unsquashfs -l "$tcz" | grep '^squashfs-root' | tr '\n' ' ' | sed 's/ $//')
+    if [ "$entries" = "squashfs-root squashfs-root/usr" ] && [ "$files" -eq 0 ]; then
+      ok "squashfs: gzip, 4 KiB blocks; a meta extension: one empty /usr, nothing else"
+    else
+      fail "a meta extension's image must hold one empty /usr and nothing else (tce-load keeps an extension with more mounted). It holds: $entries"
+    fi
+  elif [ "$files" -eq 0 ]; then
+    fail "the image has no files (if it only brings other extensions, it's a meta extension: META_EXTENSIONS)"
+  else
+    ok "squashfs: gzip, 4 KiB blocks"
+  fi
+}
+
+# unsquashfs -lln prints one line per entry, with numeric owners (the
+# kit's example):
+#   -rwxr-xr-x 0/0                     576 2026-12-05 00:00 squashfs-root/usr/local/bin/tcz-kit-hello
+# A symbolic link's line starts with "l" and ends in "-> TARGET".
+# The awk program prints every entry that breaks a rule.
+check_modes()
+{
+  wrong=$(unsquashfs -lln "$tcz" | awk -v name="$name" '
+    {
+      path = ""
+      for (i = 6; i <= NF; i++) if ($i ~ /^squashfs-root/) { path = $i; break }
+      if (path == "") next
+      sub(/^squashfs-root/, "", path); if (path == "") path = "/"
+      type = substr($1, 1, 1)
+      if (path == "/usr/local/tce.installed") {
+        want = "drwxrwxr-x 0/50"
+      } else if (path ~ /^\/usr\/local\/tce\.installed\//) {
+        if (path != "/usr/local/tce.installed/" name) {
+          print "  " path ": only one startup script, named " name, "is allowed"
+          next
+        }
+        want = "-rwxrwxr-x 0/50"
+      } else if (type == "d") {
+        want = "drwxr-xr-x 0/0"
+      } else if (type == "l") {
+        want = "lrwxrwxrwx 0/0"
+      } else if (type == "-") {
+        want = ($1 == "-rwxr-xr-x") ? "-rwxr-xr-x 0/0" : "-rw-r--r-- 0/0"
+      } else {
+        print "  " path ": device, fifo or socket files have no place in an extension"
+        next
+      }
+      if ($1 " " $2 != want) print "  " path ": " $1 " " $2 ", want " want
+    }')
+  if [ -n "$wrong" ]; then
+    fail "owners or modes (root is 0, staff is 50):
+$wrong"
+  else
+    ok "owners and modes: root:root, 755/644$(unsquashfs -l "$tcz" | grep -q 'tce.installed/' && echo ', startup script root:staff 775')"
+  fi
+}
+
+# Extract the image once; check_stripped and check_license read it.
+extract()
+{
+  extracted=$(mktemp -d)
+  trap 'rm -rf "$extracted"' EXIT
+  # -n: no progress bar. Without root, unsquashfs can't set owners;
+  # the contents are all these checks need.
+  unsquashfs -n -d "$extracted/root" "$tcz" > /dev/null
+}
+
+check_stripped()
+{
+  elf_count=0
+  unstripped=""
+  # A file, not a pipe: a "while" at the end of a pipe runs in a
+  # subshell, and its variables would be lost.
+  find "$extracted/root" -type f > "$extracted/files"
+  while read -r file; do
+    is_elf "$file" || continue
+    elf_count=$((elf_count + 1))
+    if has_symbols "$file"; then
+      unstripped="$unstripped
+  ${file#"$extracted"/root}"
+    fi
+  done < "$extracted/files"
+  if [ -n "$unstripped" ]; then
+    fail "not stripped:$unstripped"
+  elif [ "$elf_count" -eq 0 ]; then
+    ok "no ELF files to strip"
+  else
+    ok "$elf_count ELF file(s), all stripped"
+  fi
+}
+
+check_license()
+{
+  base=$name
+  case $name in *-doc|*-dev|*-locale) base=${name%-*} ;; esac
+  for doc in "$extracted/root/usr/local/share/doc/$name" "$extracted/root/usr/local/share/doc/$base"; do
+    [ -d "$doc" ] || continue
+    files=$(cd "$doc" && find . -type f | sed 's|^\./||' | sort)
+    [ -n "$files" ] || continue
+    # The file called like a license, whatever its case or ending
+    # (LICENSE-MIT, COPYING.md), rather than whichever comes first.
+    license=$(printf '%s\n' "$files" \
+      | grep -iE '(^|/)((un)?licen[cs]e|copying|copyright)' | head -n 1 || true)
+    if [ -n "$license" ]; then
+      ok "license: ${doc#"$extracted"/root}/$license"
+    else
+      some=$(printf '%s\n' "$files" | head -n 3 | tr '\n' ' ' | sed 's/ $//')
+      [ "$(printf '%s\n' "$files" | wc -l)" -le 3 ] || some="$some ..."
+      warn "license: no file called like a license (COPYING, LICENSE, COPYRIGHT) in ${doc#"$extracted"/root}/, only: $some. Check that one of them holds it."
+    fi
+    return
+  done
+  fail "no license or copyright file under /usr/local/share/doc/$name/"
+}
+
+check_info()
+{
+  info=$tcz.info
+  [ -f "$info" ] || { fail "$info is missing"; return; }
+  problems=""
+  title=$(awk '/^Title:/ { print $2; exit }' "$info")
+  [ "$title" = "$tcz" ] || problems="$problems
+  Title is '$title', want $tcz"
+  size=$(du -h "$tcz" | cut -f 1)
+  info_size=$(awk '/^Size:/ { print $2; exit }' "$info")
+  [ "$info_size" = "$size" ] || problems="$problems
+  Size is '$info_size', du -h says $size"
+  info_version=$(awk '/^Version:/ { print $2; exit }' "$info")
+  [ "$info_version" = "$version" ] || problems="$problems
+  Version is '$info_version', want $version"
+  for field in Description Version Author Original-site Copying-policy \
+    Extension_by Tags Comments Change-log Current; do
+    awk -v f="$field:" '$1 == f && NF > 1 { found = 1 } END { exit !found }' "$info" \
+      || problems="$problems
+  $field is missing or empty"
+  done
+  if grep -q "$(printf '\r')" "$info"; then
+    problems="$problems
+  has Windows (CRLF) line ends"
+  fi
+  if [ -n "$problems" ]; then
+    fail "$info:$problems"
+  else
+    ok ".info: Title, Size ($size), Version and required fields"
+  fi
+}
+
+check_md5()
+{
+  [ -f "$tcz.md5.txt" ] || { fail "$tcz.md5.txt is missing"; return; }
+  if [ "$(cat "$tcz.md5.txt")" = "$(md5sum "$tcz")" ]; then
+    ok ".md5.txt: $(md5_of "$tcz")"
+  else
+    fail "$tcz.md5.txt doesn't say \"$(md5sum "$tcz")\""
+  fi
+}
+
+check_list()
+{
+  [ -f "$tcz.list" ] || { fail "$tcz.list is missing"; return; }
+  if files_of "$tcz" | cmp -s - "$tcz.list"; then
+    ok ".list: $(wc -l < "$tcz.list") files"
+  else
+    fail "$tcz.list doesn't match the files in the image"
+  fi
+}
+
+check_zsync()
+{
+  zsync=$tcz.zsync
+  [ -f "$zsync" ] || { fail "$zsync is missing"; return; }
+  # The header is text lines up to the first empty line.
+  header=$(sed '/^$/q' "$zsync")
+  if echo "$header" | grep -qx "Filename: $tcz" \
+    && echo "$header" | grep -qx "URL: $tcz" \
+    && echo "$header" | grep -qx "SHA-1: $(sha1sum "$tcz" | cut -d ' ' -f 1)"; then
+    ok ".zsync: Filename, URL and SHA-1 match"
+  else
+    fail "$zsync doesn't describe this $tcz (Filename, URL or SHA-1)"
+  fi
+}
+
+check_dep()
+{
+  dep=$tcz.dep
+  if [ ! -f "$dep" ]; then
+    if [ "$meta" = yes ]; then
+      fail "no .dep: a meta extension installs nothing, so without a .dep it does nothing"
+    else
+      ok "no .dep (no dependencies)"
+    fi
+    return
+  fi
+  problems=""
+  [ -s "$dep" ] || problems="$problems
+  is empty: leave the file out instead"
+  bad=$(grep -v -x '[A-Za-z0-9._+-]*\.tcz' "$dep" || true)
+  [ -z "$bad" ] || problems="$problems
+  lines that aren't an extension name: $bad"
+  ! grep -qx "$name.tcz" "$dep" || problems="$problems
+  depends on itself"
+  dups=$(sort "$dep" | uniq -d)
+  [ -z "$dups" ] || problems="$problems
+  listed twice: $dups"
+  if [ -n "$problems" ]; then
+    fail "$dep:$problems"
+  else
+    ok ".dep: $(tr '\n' ' ' < "$dep" | sed 's/ $//')"
+  fi
+}
+
+check_one()
+{
+  tcz=$1
+  [ -f "$tcz" ] || { fail "missing"; return; }
+  check_superblock
+  check_modes
+  if [ "$meta" = yes ]; then
+    ok "no license and nothing to strip: a meta extension holds no software"
+  else
+    extract
+    check_stripped
+    check_license
+    rm -rf "$extracted"
+  fi
+  check_info
+  check_md5
+  check_list
+  check_zsync
+  check_dep
+}
+
+meta=no
+if [ "${1:-}" = --meta ]; then
+  meta=yes
+  shift
+fi
+[ $# -eq 3 ] || die "usage: tcz-check [--meta] DIR NAME VERSION"
+dir=$1
+name=$2
+version=$3
+need unsquashfs squashfs-tools
+need readelf binutils
+cd "$dir"
+
+check_one "$name.tcz"
+if [ -f "$name-$version.tcz" ]; then
+  # Same inode number: the same file under two names.
+  if [ "$(stat -c %i "$name.tcz")" = "$(stat -c %i "$name-$version.tcz")" ]; then
+    echo "$PROG: $name-$version.tcz: ok: a hard link to $name.tcz"
+  else
+    tcz=$name-$version.tcz
+    fail "not a hard link to $name.tcz"
+  fi
+  check_one "$name-$version.tcz"
+fi
+
+if [ "$failures" -gt 0 ]; then
+  die "$failures problem(s) found."
+fi
+say "$name: all checks passed."

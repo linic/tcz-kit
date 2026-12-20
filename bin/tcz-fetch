@@ -1,0 +1,83 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Download one file and check it against a sha256 you pinned.
+#
+# Downloads to FILE.part and renames it to FILE only once the hash
+# matches, so FILE is either missing or correct, never half
+# downloaded. When FILE is already there with the right hash,
+# nothing is downloaded: the second build works offline.
+#
+# A file with the wrong hash is kept as FILE.rejected so you can
+# look at it, and the hash it had is printed. That's also how you
+# get the hash of a new version: set the new URL, run this, compare
+# the printed hash with the one upstream publishes, then pin it.
+#
+# The pinned sha256 says WHICH file you trust, so nobody can swap
+# it later. It doesn't make that file trustworthy by itself.
+#
+# More URLs after the hash are mirrors of the same file, tried in
+# order until one gives the pinned bytes: a host that's down, or one
+# that dropped the download, isn't the end of the build. The hash
+# pins the file, so any mirror is safe; list only those you've seen
+# serve the same bytes (two archives of one tag can differ).
+#
+# Runs on the build machine (needs curl or wget, and sha256sum).
+#
+# usage: tcz-fetch URL FILE SHA256 [URL...]
+##################################################################
+
+set -eu
+PROG='tcz-fetch'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+[ $# -ge 3 ] || die "usage: tcz-fetch URL FILE SHA256 [URL...]"
+url=$1
+file=$2
+sha256=$3
+shift 3
+set -- "$url" "$@"
+need sha256sum coreutils
+
+if [ -f "$file" ] && [ "$(sha256_of "$file")" = "$sha256" ]; then
+  say "already downloaded: $file"
+  exit 0
+fi
+
+mkdir -p "$(dirname "$file")"
+tried=""
+rejected=no
+for url in "$@"; do
+  say "downloading $url"
+  if ! download "$url" "$file.part"; then
+    rm -f "$file.part"
+    say "download failed: $url"
+    tried="$tried
+  failed:   $url"
+    continue
+  fi
+  actual=$(sha256_of "$file.part")
+  if [ "$actual" = "$sha256" ]; then
+    mv "$file.part" "$file"
+    rm -f "$file.rejected"
+    say "verified: $file"
+    exit 0
+  fi
+  mv "$file.part" "$file.rejected"
+  rejected=yes
+  say "sha256 mismatch: $url"
+  tried="$tried
+  got:      $actual from $url"
+done
+
+kept=""
+[ "$rejected" = no ] || kept="
+The last file with another hash is kept as $file.rejected; nothing
+will use it. If you are moving to a new version, check the hash above
+against the one upstream publishes, then pin it."
+die "no URL gave the file with the pinned sha256
+  expected: $sha256$tried$kept"

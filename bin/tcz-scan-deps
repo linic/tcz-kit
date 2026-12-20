@@ -1,0 +1,946 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Report what's wrong, from Tiny Core's side, with the official
+# extensions in DIR (the package's dependency tree, as tcz-get-deps
+# put it there), and write drafts to send to Tiny Core. Three checks:
+#
+#   - instructions: unpack each .tcz and run "tcz-scan-sse --stripped"
+#     on every ELF file in it, for instructions the target CPU lacks;
+#   - dependencies (with --mirror): the extensions its tree names that
+#     the mirror doesn't have, in its info.lst. tce-load -wi stops at
+#     the first ("Error on NAME") and loads nothing after it;
+#   - pkg-config (with --mirror): the modules its .pc files require
+#     (Requires, Requires.private) whose own .pc file is in an
+#     extension that neither it nor its tree names. A -dev extension
+#     that needs them to compile against it doesn't bring them:
+#     cairo-dev's cairo.pc wants xext and xrender, and nothing loads
+#     libXext-dev or libXrender-dev;
+#   - libraries (with --mirror and --base): the libraries its ELF files
+#     need (their NEEDED entries) that neither the extension, nor the
+#     extensions its tree brings, nor Tiny Core's base system has. The
+#     loader stops at them ("cannot open shared object file").
+#
+# A tree is the extensions a .dep brings, theirs, and so on: what
+# "tce-load -wi NAME" loads, read from the mirror's dep.db (every .dep
+# on the mirror), whose files are in its provides.db. So each
+# extension is checked as Tiny Core ships it, whatever the package
+# replaces.
+#
+# Why: the kit's own scan sees what a package compiles, never what it
+# loads. 17.x's SDL2.tcz is compiled with -msse; crispy-doom-tcz,
+# compiled without SSE, passed its scan, loaded, and died at its
+# first frame, and only a test that draws showed it. Python3.14's
+# pyexpat needs expat2.tcz, which its tree didn't have, and
+# sdl2_mixer-dev's .dep names opusfile-dev, which the mirror didn't
+# have: packages found these one at a time, by hand.
+#
+# Warnings, never a failure. Official extensions are stripped, so
+# there are no function names and no allowlist, and code behind a CPU
+# check (SDL's MMX blitters, OpenSSL) is reported like code that
+# always runs. The library check sees what the loader needs to load a
+# file, not the libraries a program opens itself with dlopen (SDL2
+# opens libX11 that way), nor the data files it reads (Xvfb needs
+# xkeyboard-config): a test that runs the code tells the rest. And a
+# plugin whose library is missing may be optional on purpose.
+#
+#   --skip NAME     don't check NAME.tcz: the package's own extensions,
+#                   which its own scan covers, with symbols
+#   --skip-dir DIR  don't check the extensions found in DIR
+#   --own-dir DIR   the extensions found in DIR are your other packages'
+#                   (LOCAL_DEP_DIRS): their own builds check them, with
+#                   symbols. Here they get the instruction scan only,
+#                   stripped, as a note with no draft, and the note says
+#                   which kit built them, from the release's sources
+#                   archive (its tcz-sources.txt): one built with an
+#                   older kit was scanned for what that kit checked
+#                   (kit 13's i586, say), not for this CPU. tcz.mk
+#                   passes LOCAL_DEP_DIRS here
+#   --package-dep FILE  one of the package's .dep files (repeat): with
+#                   them, an extension with findings that only the
+#                   test's extensions (TEST_DEPS) bring is labeled so,
+#                   by the .dep files in DIR (tcz-get-deps copies them)
+#   --only NAME     check only NAME.tcz (repeat for more): to report on
+#                   official extensions by name (make tc-report)
+#   --report RDIR   also write, for each extension with findings, a
+#                   draft to send to Tiny Core, RDIR/NAME.tcz.md: what
+#                   was found, why it matters, how to check, and a
+#                   section for you to fill in
+#   --kernel RELEASE  read NAME-KERNEL.tcz in the mirror's .dep lines
+#                   as tce-load does on that kernel (tcz.mk passes
+#                   TC_KERNEL_RELEASE): a module extension is then
+#                   checked like the others
+#   --mirror URL    the mirrors the extensions came from (tcz
+#                   directories): repeat it, or give one list
+#                   separated by spaces (tcz.mk's TCZ_BASES). The
+#                   first mirror that serves info.lst gives it,
+#                   dep.db.gz and provides.db.gz, which turn on the
+#                   dependency check, and with --base, the library
+#                   check. The drafts name that mirror, and take each
+#                   extension's version and maintainer from its .info
+#                   on the first mirror that has it.
+#   --cache DIR     keep those three files in DIR, downloaded once
+#                   (tcz.mk passes TCZ_CACHE). Delete them to pick up
+#                   the mirror's updates. Without it, each run
+#                   downloads them (about 2.5 MB).
+#   --base CORE_GZ  Tiny Core's core.gz: the libraries in it are there
+#                   for every extension (libc, libgcc_s, libstdc++, libz)
+#
+# CPU is the level tcz-scan-sse checks for: i486 (Tiny Core's rule, what
+# tcz.mk's DEPS_SCAN_CPU defaults to), i586 or pentium2. The drafts say
+# "instructions an i486 doesn't have" in every case: at i586 or
+# pentium2 they add that an i486 doesn't have them either.
+#
+# For each extension with findings, prints them. Exits 0, unless an
+# argument is wrong or a .tcz won't unpack.
+#
+# Needs unsquashfs (squashfs-tools), objdump (binutils), cpio for
+# --base, and what tcz-scan-sse needs.
+#
+# usage: tcz-scan-deps [--skip NAME]... [--skip-dir DIR]... [--own-dir DIR]...
+#                      [--package-dep FILE]... [--only NAME]...
+#                      [--report RDIR] [--mirror URL]... [--kernel RELEASE] [--cache DIR]
+#                      [--base CORE_GZ] CPU DIR
+##################################################################
+
+set -eu
+PROG='tcz-scan-deps'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+usage="usage: tcz-scan-deps [--skip NAME]... [--skip-dir DIR]... [--own-dir DIR]... [--package-dep FILE]... [--only NAME]... [--report RDIR] [--mirror URL]... [--kernel RELEASE] [--cache DIR] [--base CORE_GZ] CPU DIR"
+skip=""
+own=""
+own_dirs=""
+package_deps=""
+only=""
+report=""
+mirrors=""
+kernel=""
+cache=""
+base=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --skip)
+      [ $# -ge 2 ] || die "$usage"
+      skip="$skip $2.tcz"
+      shift 2 ;;
+    --skip-dir)
+      [ $# -ge 2 ] || die "$usage"
+      [ -d "$2" ] || die "--skip-dir $2: no such directory."
+      for tcz in "$2"/*.tcz; do
+        [ -f "$tcz" ] && skip="$skip $(basename "$tcz")"
+      done
+      shift 2 ;;
+    --own-dir)
+      [ $# -ge 2 ] || die "$usage"
+      [ -d "$2" ] || die "--own-dir $2: no such directory."
+      case $2 in *' '*) die "--own-dir $2: a directory with a space in its name isn't supported." ;; esac
+      own_dirs="$own_dirs $2"
+      for tcz in "$2"/*.tcz; do
+        [ -f "$tcz" ] && own="$own $(basename "$tcz")"
+      done
+      shift 2 ;;
+    --package-dep)
+      [ $# -ge 2 ] || die "$usage"
+      case $2 in *' '*) die "--package-dep $2: a path with a space in it isn't supported." ;; esac
+      # A package's extension without dependencies has no .dep file.
+      [ ! -f "$2" ] || package_deps="$package_deps $2"
+      shift 2 ;;
+    --only)
+      [ $# -ge 2 ] || die "$usage"
+      only="$only $2.tcz"
+      shift 2 ;;
+    --report)
+      [ $# -ge 2 ] || die "$usage"
+      report=$2
+      shift 2 ;;
+    --mirror)
+      [ $# -ge 2 ] || die "$usage"
+      for m in $2; do mirrors="$mirrors ${m%/}"; done
+      shift 2 ;;
+    --kernel)
+      [ $# -ge 2 ] || die "$usage"
+      printf '%s\n' "$2" | grep -qE '^[A-Za-z0-9._+-]+$' || die "--kernel '$2': not a kernel release (uname -r)."
+      kernel=$2
+      shift 2 ;;
+    --cache)
+      [ $# -ge 2 ] || die "$usage"
+      cache=$2
+      shift 2 ;;
+    --base)
+      [ $# -ge 2 ] || die "$usage"
+      [ -f "$2" ] || die "--base $2: no such file."
+      base=$2
+      shift 2 ;;
+    *) break ;;
+  esac
+done
+[ $# -eq 2 ] || die "$usage"
+cpu=$1
+dir=$2
+case $cpu in
+  i486) cpu_name='an i486'; qemu_cpu=486 ;;
+  pentium2) cpu_name='a Pentium II'; qemu_cpu=pentium2 ;;
+  i586) cpu_name='an i586'; qemu_cpu=pentium ;;
+  *) die "$cpu: the CPU is i486, i586 or pentium2." ;;
+esac
+[ -d "$dir" ] || die "$dir is not a directory."
+need unsquashfs squashfs-tools
+need objdump binutils
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+[ -z "$report" ] || mkdir -p "$report"
+[ -n "$cache" ] || cache="$work/cache"
+mkdir -p "$cache"
+
+# The mirror: the first of the mirrors that serves info.lst. The
+# three indexes come from it alone, so they describe one copy of the
+# repository (one mirror may be a sync behind another). With info.lst
+# cached, the first mirror, with no download to find which.
+mirror=""
+for m in $mirrors; do
+  if [ -s "$cache/info.lst" ]; then
+    mirror=$m
+    break
+  fi
+  if download "$m/info.lst" "$cache/info.lst.part" 2> /dev/null; then
+    mv "$cache/info.lst.part" "$cache/info.lst"
+    mirror=$m
+    break
+  fi
+  rm -f "$cache/info.lst.part"
+done
+[ -z "$mirrors" ] || [ -n "$mirror" ] || say "note: none of the mirrors serves info.lst ($mirrors)."
+
+# index FILE: the mirror's FILE, in the cache. Fails if the mirror
+# doesn't have it.
+index()
+{
+  [ -s "$cache/$1" ] && return 0
+  if download "$mirror/$1" "$cache/$1.part" 2> /dev/null; then
+    mv "$cache/$1.part" "$cache/$1"
+  else
+    rm -f "$cache/$1.part"
+    return 1
+  fi
+}
+
+# The mirror's indexes, made into lists awk reads quickly:
+#   names   every extension on the mirror (info.lst)
+#   edges   "EXTENSION NAME" for each line of each .dep (dep.db: blocks
+#           of lines separated by an empty one, the extension first,
+#           then the lines of its .dep)
+#   libs    "EXTENSION<tab>FILE NAME" for each file with .so in its
+#           name (provides.db: blocks too, the extension then the
+#           paths of its files, links included)
+#   base    the names of the files with .so in core.gz
+# Spaces are dropped from .dep lines, as tce-load does.
+deps_check=""
+libs_check=""
+pcs_check=""
+if [ -n "$mirror" ]; then
+  if index info.lst && index dep.db.gz; then
+    tr -d ' \t\r' < "$cache/info.lst" | sort -u > "$work/names"
+    gzip -dc "$cache/dep.db.gz" | tr -d ' \t\r' | awk '
+      $0 == "" { ext = ""; next }
+      ext == "" { ext = $0; next }
+      { print ext, $0 }' > "$work/edges"
+    # NAME-KERNEL.tcz as tce-load reads it, with --kernel's release.
+    if [ -n "$kernel" ]; then
+      sed "s/-KERNEL\.tcz\$/-$kernel.tcz/" "$work/edges" > "$work/edges.k"
+      mv "$work/edges.k" "$work/edges"
+    fi
+    deps_check=yes
+  else
+    say "note: no info.lst or dep.db.gz on $mirror: no dependency or library check."
+  fi
+  if [ -n "$deps_check" ]; then
+    if index provides.db.gz; then
+      gzip -dc "$cache/provides.db.gz" | awk -v libs_file="$work/libs" -v pcs_file="$work/pcs" '
+        { sub(/\r$/, "") }
+        $0 ~ /^[ \t]*$/ { ext = ""; next }
+        ext == "" { ext = $0; sub(/[ \t]+$/, "", ext); next }
+        /\.so/ { n = split($0, part, "/"); print ext "\t" part[n] > libs_file }
+        /\.pc$/ { n = split($0, part, "/"); m = part[n]; sub(/\.pc$/, "", m); print ext "\t" m > pcs_file }'
+      [ -f "$work/libs" ] || : > "$work/libs"
+      [ -f "$work/pcs" ] || : > "$work/pcs"
+      pcs_check=yes
+      if [ -n "$base" ]; then
+        need cpio cpio
+        gzip -dc "$base" | cpio -it 2> /dev/null | awk -F / '/\.so/ { print $NF }' \
+          | sort -u > "$work/base"
+        [ -s "$work/base" ] || die "--base $base: no libraries in it. Is it Tiny Core's core.gz?"
+        libs_check=yes
+      fi
+    else
+      say "note: no provides.db.gz on $mirror: no library or pkg-config check."
+    fi
+  fi
+fi
+
+# tree_edges NAME: "PARENT CHILD" for each line of each .dep in NAME's
+# tree, from the mirror's dep.db, each .dep once.
+tree_edges()
+{
+  awk -v start="$1" '
+    { children[$1] = children[$1] " " $2 }
+    END {
+      queue[1] = start; seen[start] = 1; n = 1
+      for (i = 1; i <= n; i++) {
+        count = split(children[queue[i]], child, " ")
+        for (j = 1; j <= count; j++) {
+          print queue[i], child[j]
+          if (!(child[j] in seen)) { seen[child[j]] = 1; queue[++n] = child[j] }
+        }
+      }
+    }' "$work/edges"
+}
+
+# check_deps NAME: the lines of NAME's tree that name an extension the
+# mirror doesn't have, as "PARENT<tab>NAME<tab>ON THE MIRROR", into
+# $work/missing-deps. Kernel modules (NAME-KERNEL.tcz, which tce-load
+# names after the running kernel) are left out, unless --kernel named
+# them after a release: then a module extension the mirror doesn't
+# have for that kernel is reported. ON THE MIRROR helps
+# whoever fixes it: a name with .tcz added, or names that look alike.
+check_deps()
+{
+  awk 'NR == FNR { have[$1]; next } !($2 in have) && $2 !~ /-KERNEL\.tcz$/ { print $1 "\t" $2 }' \
+    "$work/names" "$work/tree" > "$work/missing-deps.raw"
+  : > "$work/missing-deps"
+  while IFS='	' read -r parent missing; do
+    case $missing in
+      *.tcz) ;;
+      *)
+        if grep -qxF "$missing.tcz" "$work/names"; then
+          printf '%s\t%s\t%s\n' "$parent" "$missing" "\`$missing.tcz\`: the line lacks \`.tcz\`" \
+            >> "$work/missing-deps"
+          continue
+        fi ;;
+    esac
+    stem=${missing%.tcz}
+    for suffix in -dev -doc -locale -gir -lib -bin; do
+      stem=${stem%"$suffix"}
+    done
+    alike=$(grep -iF -- "$stem" "$work/names" | head -n 5 \
+      | awk -v q=\` '{ printf "%s%s%s%s", (NR > 1 ? ", " : ""), q, $0, q }')
+    if [ -n "$alike" ]; then
+      alike="no; names with \"$stem\": $alike"
+    else
+      alike="no, and no name has \"$stem\" in it"
+    fi
+    printf '%s\t%s\t%s\n' "$parent" "$missing" "$alike" >> "$work/missing-deps"
+  done < "$work/missing-deps.raw"
+}
+
+# check_libs NAME: the libraries NAME's ELF files need that neither
+# it, nor its tree, nor the base system has, as
+# "FILE<tab>LIBRARY<tab>EXTENSIONS THAT HAVE IT<tab>OTHER VERSIONS",
+# into $work/missing-libs. A library is there if a file or link of
+# that name is, in whatever directory: lenient, as the loader also
+# needs it on its path, but that's for the QEMU test to see.
+check_libs()
+{
+  {
+    echo "$1"
+    awk '{ print $2 }' "$work/tree"
+  } | sort -u > "$work/members"
+  {
+    awk -F '\t' 'NR == FNR { member[$1]; next } ($1 in member) { print $2 }' \
+      "$work/members" "$work/libs"
+    cat "$work/base"
+    find "$work/root" \( -type f -o -type l \) | awk -F / '{ print $NF }'
+  } | sort -u > "$work/available"
+  while read -r file; do
+    objdump -p "$file" 2> /dev/null \
+      | awk -v file="${file#"$work/root"}" '$1 == "NEEDED" { print file "\t" $2 }'
+  done < "$work/elf" > "$work/needs"
+  awk -F '\t' 'NR == FNR { have[$1]; next } !($2 in have)' \
+    "$work/available" "$work/needs" > "$work/missing-libs.raw"
+  : > "$work/missing-libs"
+  [ -s "$work/missing-libs.raw" ] || return 0
+  # Which extensions have each missing library; for one none has,
+  # the versions some have (libtiff.so.6 for libtiff.so.5): built
+  # against an older library, it needs a rebuild. Versions are
+  # sonames: the name, .so, one number.
+  awk -F '\t' '
+    FILENAME == ARGV[1] { if (!(($1, $2) in pair)) { pair[$1, $2]; by[$2] = by[$2] (by[$2] == "" ? "" : " ") $1 }; next }
+    by[$2] == "" {
+      stem = $2; sub(/\.so.*/, ".so", stem)
+      pattern = stem; gsub(/[.+]/, "\\\\&", pattern); pattern = "^" pattern "\\.[0-9]+$"
+      for (lib in by) if (lib ~ pattern && lib != $2) print $2 "\t" lib " (" by[lib] ")"
+    }' "$work/libs" "$work/missing-libs.raw" | sort -u > "$work/other-versions"
+  awk -F '\t' '
+    FILENAME == ARGV[1] { if (!(($1, $2) in pair)) { pair[$1, $2]; by[$2] = by[$2] (by[$2] == "" ? "" : " ") $1 }; next }
+    FILENAME == ARGV[2] { other[$1] = other[$1] (other[$1] == "" ? "" : ", ") $2; next }
+    { print $1 "\t" $2 "\t" by[$2] "\t" other[$2] }' \
+    "$work/libs" "$work/other-versions" "$work/missing-libs.raw" > "$work/missing-libs"
+}
+
+# check_pc NAME: the modules NAME's .pc files require (Requires and
+# Requires.private, version tests left out) whose .pc file is in an
+# extension that is neither NAME nor in its tree, as
+# "FILE<tab>MODULE<tab>EXTENSIONS THAT HAVE IT", into $work/missing-pcs.
+# A module whose .pc NAME has itself is there. A module no extension
+# has isn't reported: it may be the system's, or a typo, which
+# pkg-config says when it runs.
+check_pc()
+{
+  : > "$work/missing-pcs"
+  {
+    echo "$1"
+    awk '{ print $2 }' "$work/tree"
+  } | sort -u > "$work/members"
+  find "$work/root" -name '*.pc' -type f | sort > "$work/pc-files"
+  [ -s "$work/pc-files" ] || return 0
+  find "$work/root" -name '*.pc' \( -type f -o -type l \) | awk -F / '{ m = $NF; sub(/\.pc$/, "", m); print m }' \
+    | sort -u > "$work/own-pcs"
+  while read -r file; do
+    sed -n 's/^Requires\(\.private\)\{0,1\}:[[:space:]]*//p' "$file" | tr ',' ' ' | awk -v file="${file#"$work/root"}" '
+      { for (i = 1; i <= NF; i++) {
+          if ($i ~ /^(>=|<=|=|<|>|!=)$/) { i++; continue }
+          if ($i ~ /[$]/) continue
+          print file "\t" $i } }'
+  done < "$work/pc-files" | sort -u > "$work/pc-needs"
+  awk -F '\t' '
+    FILENAME == ARGV[1] { member[$1]; next }
+    FILENAME == ARGV[2] { own[$1]; next }
+    FILENAME == ARGV[3] {
+      if (!(($1, $2) in seen)) { seen[$1, $2]; by[$2] = by[$2] (by[$2] == "" ? "" : " ") $1; if ($1 in member) inside[$2] = 1 }
+      next }
+    { if (($2 in by) && !($2 in own) && !($2 in inside)) print $1 "\t" $2 "\t" by[$2] }' \
+    "$work/members" "$work/own-pcs" "$work/pcs" "$work/pc-needs" > "$work/missing-pcs"
+}
+
+# extension_info NAME: version, maintainer and series ("17.x, x86"),
+# from the mirror.
+extension_info()
+{
+  version=unknown
+  maintainer=unknown
+  series=""
+  if [ -n "$mirror" ]; then
+    for m in $mirrors; do
+      if download "$m/$1.info" "$work/info" 2> /dev/null; then
+        version=$(sed -n 's/^Version:[[:space:]]*//p' "$work/info" | head -n 1)
+        maintainer=$(sed -n 's/^Extension_by:[[:space:]]*//p' "$work/info" | head -n 1)
+        break
+      fi
+    done
+    # .../17.x/x86/tcz gives "17.x, x86".
+    series=$(printf '%s\n' "$mirror" | sed -n 's|.*/\([^/]*\)/\([^/]*\)/tcz$|\1, \2|p')
+  fi
+}
+
+# sse_section NAME: the draft's part on instructions, from
+# $work/report ("  FILE: COUNT" then "    MNEMONICS"). Its explanation,
+# its way to check and its usual causes depend on what was found:
+#   simd     SSE, MMX, 3DNow! and the rest (the default group)
+#   ppro     the Pentium Pro's cmov, fcmov, fcomi, fucomi, long nop, ...
+#   atomic64 cmpxchg8b
+#   cpuid    cpuid, rdtsc, rdmsr, wrmsr, rsm
+#   lzcnt    lzcnt, which runs as bsr without an error
+sse_section()
+{
+  name=$1
+  base_name=${name%.tcz}
+  first_file=$(sed -n '1s/^  \(.*\): [0-9]*$/\1/p' "$work/report")
+  # The mnemonics found in that file ("    cmpxchg8b 16, cpuid 2"), as a
+  # pattern for grep: the count it prints is the file's count above
+  # for any CPU level, not only SSE's.
+  first_mnemonics=$(sed -n '2s/^ *//p' "$work/report" | tr ',' '\n' | awk 'NF { print $1 }' | paste -sd '|' -)
+  # The groups found, in every file: one word per line.
+  sed -n 's/^    //p' "$work/report" | tr ',' '\n' | awk 'NF {
+      m = $1
+      if (m ~ /^(cpuid|rdtsc|rdmsr|wrmsr|rsm)$/) g = "cpuid"
+      else if (m == "cmpxchg8b") g = "atomic64"
+      else if (m == "lzcnt") g = "lzcnt"
+      else if (m ~ /^(cmov|fcmov)/ || m ~ /^(fcomi|fcomip|fcompi|fucomi|fucomip|fucompi|nopw|nopl|sysenter|sysexit|rdpmc|endbr32)$/) g = "ppro"
+      else g = "simd"
+      print g
+    }' | sort -u > "$work/groups"
+  has() { grep -qx "$1" "$work/groups"; }
+  echo "## Instructions an i486 doesn't have"
+  echo
+  echo "Tiny Core's wiki suggests compiling x86 extensions with"
+  echo "\`-march=i486 -mtune=i686 -Os -pipe\`, for compatibility, and says a"
+  echo "higher \`-march\` isn't OK"
+  echo "(<http://wiki.tinycorelinux.net/doku.php?id=wiki:creating_extensions>)."
+  if [ "$cpu" = i486 ]; then
+    echo "These files have instructions an i486 doesn't have:"
+  else
+    echo "These files have instructions $cpu_name doesn't have, so an i486"
+    echo "doesn't either:"
+  fi
+  echo
+  echo "| File | Count | Instructions |"
+  echo "|---|---|---|"
+  awk '
+    /^  [^ ]/ { sub(/^  /, ""); n = split($0, a, ": "); file = a[1]; count = a[n]; next }
+    /^    /   { sub(/^    /, ""); printf "| `%s` | %s | %s |\n", file, count, $0 }' "$work/report"
+  echo
+  echo "Code that checks the CPU first and keeps a plain path is fine; code"
+  echo "outside such a check stops with \"Illegal instruction\" on a CPU"
+  echo "without the instruction. A count can't tell the two apart: reading"
+  echo "the code can."
+  if has simd; then
+    echo
+    echo "**SSE, MMX and the like.** SDL's SSE blitters, for example, are"
+    echo "behind a CPU check. A Pentium II has MMX but no SSE; a 486 or a"
+    echo "Pentium has neither."
+  fi
+  if has ppro; then
+    echo
+    echo "**\`cmov\`, \`fcomi\`, \`fucomi\`, the long \`nop\` (\`nopw\`, \`nopl\`).** The"
+    echo "Pentium Pro added them, and compilers use them freely when told"
+    echo "the CPU has them: they're rarely behind a check. A 486 and a"
+    echo "Pentium (and a K6) stop at the first one; QEMU's \`486\` and"
+    echo "\`pentium\` CPUs do too."
+  fi
+  if has atomic64; then
+    echo
+    echo "**\`cmpxchg8b\`**, the Pentium's 64-bit atomic operation. libatomic"
+    echo "(\`gcc_libs.tcz\`) has some behind a CPU check, which is fine;"
+    echo "compiled into a program, it runs wherever a 64-bit atomic is used."
+  fi
+  if has cpuid; then
+    echo
+    echo "**\`cpuid\`** (and \`rdtsc\` and the rest, which a CPU check should"
+    echo "come before). A 486 may not have \`cpuid\` at all: code must first"
+    echo "test that bit 21 of EFLAGS (ID) can be changed (\`pushf\`, an"
+    echo "\`xor\` with \`0x200000\`, \`popf\`) and run \`cpuid\` only if it can."
+    echo "Code that runs \`cpuid\` without that test is the i486 problem here,"
+    echo "even when what it detects is guarded well. It also matters which"
+    echo "leaves it asks for: a CPU answers a leaf above its highest (leaf 0's"
+    echo "\`eax\`, or \`0x80000000\`'s for the extended ones) with another"
+    echo "leaf's data, which can turn a feature on that isn't there."
+    echo "QEMU's \`486\` runs \`cpuid\`, so a test there can't show this."
+  fi
+  if has lzcnt; then
+    echo
+    echo "**\`lzcnt\`** gives no error on a CPU without it: it runs as \`bsr\`,"
+    echo "which gives a different result (Intel's manual, LZCNT). It's safe"
+    echo "only behind a CPUID check that is itself sound (see \`cpuid\`): dr_flac,"
+    echo "in SDL2_mixer 2.6.2, takes its \`lzcnt\` path after one, but runs"
+    echo "\`cpuid\` with no EFLAGS.ID test and asks for leaf 0x80000001"
+    echo "without checking that the CPU has it."
+  fi
+  echo
+  echo "### How to check"
+  echo
+  echo "    wget ${mirror:-MIRROR}/$name"
+  echo "    unsquashfs -d $base_name $name"
+  echo "    objdump -d --no-show-raw-insn $base_name$first_file \\"
+  echo "      | grep -cE '[[:space:]]($first_mnemonics)([[:space:]]|\$)'"
+  echo
+  echo "(\`$first_file\`'s count in the table; \`tcz-scan-sse --stripped FILE\`"
+  echo "from tcz-kit gives the counts above for every file, by instruction.)"
+  if has cpuid; then
+    cpuid_file=$(awk '/^  [^ ]/ { sub(/^  /, ""); sub(/: [0-9]+$/, ""); f = $0; next }
+      /^    / && /(^|[ ,])cpuid /{ print f; exit }' "$work/report")
+    echo
+    echo "Whether \`cpuid\` comes after an EFLAGS.ID test: the lines with"
+    echo "\`pushf\`, \`popf\` and \`cpuid\`, in order. A \`pushf\` ... \`popf\` pair"
+    echo "a little before a \`cpuid\`, with an \`xor\` of \`0x200000\` between, is"
+    echo "the test; a \`cpuid\` with none before it, in the same function, isn't:"
+    echo
+    echo "    objdump -d --no-show-raw-insn $base_name${cpuid_file:-$first_file} \\"
+    echo "      | grep -nE '[[:space:]](pushfl?|popfl?|cpuid)([[:space:]]|\$)|0x200000'"
+  fi
+  echo
+  echo "### Where it may come from"
+  echo
+  if has simd; then
+    echo "- SSE: 17.x's gcc compiles for an i486 by default (\`gcc -Q --help=target\`:"
+    echo "  \`-march=i486\`, SSE off), so SSE usually comes from the build's own"
+    echo "  flags: look for \`-msse\`, \`-msse2\`, \`-mfpmath=sse\` or \`-march=\` in"
+    echo "  its configure, meson or CMake options and in the compile log. Two"
+    echo "  known cases: SDL2's configure adds \`-msse\` (sdl2-tcz rebuilt it with"
+    echo "  \`--disable-assembly\`), and Mesa's meson adds \`-msse2 -mfpmath=sse\`"
+    echo "  unless given \`-Dsse2=false\`. MMX is usually hand-written code"
+    echo "  (assembly or intrinsics), behind a CPU check or a configure switch."
+  fi
+  if has ppro; then
+    echo "- \`cmov\` and \`fucomi\`: a \`-march=i686\` (or higher, or \`native\`)"
+    echo "  in the build's flags, or a compiler whose default is i686: Debian's"
+    echo "  and Ubuntu's gcc with \`-m32\`, rather than Tiny Core's. Go"
+    echo "  programs have them whatever \`GO386\` says."
+  fi
+  if has atomic64; then
+    echo "- \`cmpxchg8b\` outside libatomic: a \`-march=i586\` or higher, with"
+    echo "  which gcc writes 64-bit atomics inline; with \`-march=i486\` it calls"
+    echo "  libatomic instead. Rust's i586 and i686 targets inline them too."
+  fi
+  if has cpuid; then
+    echo "- \`cpuid\`: the program's or a library's own CPU detection. Upstream"
+    echo "  code often assumes every x86 CPU has \`cpuid\` (Rust's std does, for"
+    echo "  one); the fix is the EFLAGS.ID test before it, or none of it on x86"
+    echo "  without SSE."
+  fi
+  if has lzcnt; then
+    echo "- \`lzcnt\`: a code path chosen at run time after \`cpuid\`, or"
+    echo "  \`-mlzcnt\`/\`-march=haswell\` and up for the whole file."
+  fi
+  echo
+}
+
+# libs_section NAME: the draft's part on libraries, from
+# $work/missing-libs.
+libs_section()
+{
+  name=$1
+  # The extensions it brings: its tree, less itself and the missing.
+  missing=$(cut -f 2 "$work/missing-deps" | sort -u | wc -l)
+  members=$(($(wc -l < "$work/members") - 1 - missing))
+  first_file=$(head -n 1 "$work/missing-libs" | cut -f 1)
+  echo "## Libraries its dependencies don't bring"
+  echo
+  if [ "$members" -gt 0 ]; then
+    brings="nor the $members extension(s) its \`.dep\` brings,"
+  else
+    brings="which has no \`.dep\`,"
+  fi
+  echo "These files need libraries (their ELF \`NEEDED\` entries) that"
+  echo "neither \`$name\`, $brings"
+  echo "nor the base system (\`core.gz\`) has, so the loader stops at"
+  echo "them (\"cannot open shared object file\"):"
+  echo
+  echo "| File | Needs | Which extension has it |"
+  echo "|---|---|---|"
+  awk -F '\t' '{
+    if ($3 != "") { n = split($3, ext, " "); has = ""; for (i = 1; i <= n; i++) has = has (i > 1 ? ", " : "") "`" ext[i] "`" }
+    else if ($4 != "") { has = "none; other versions: " $4; gsub(/[A-Za-z0-9_.+-]+\.(so[.0-9]*|tcz)/, "`&`", has) }
+    else has = "none"
+    printf "| `%s` | `%s` | %s |\n", $1, $2, has
+  }' "$work/missing-libs"
+  echo
+  echo "Adding the extension in the last column to \`$name.dep\` fixes a"
+  echo "row, unless the file is an optional plugin left that way on"
+  echo "purpose. A library no extension has, or only in another version,"
+  echo "means the file was built against a library 17.x doesn't have: it"
+  echo "needs a rebuild, or that library."
+  echo
+  echo "### How to check"
+  echo
+  echo "On a Tiny Core booted with \`base norestore\`, so that nothing else"
+  echo "is loaded:"
+  echo
+  echo "    tce-load -wi ${name%.tcz}"
+  echo "    ldd /tmp/tcloop/${name%.tcz}$first_file | grep 'not found'"
+  echo
+  echo "(The mirror's \`provides.db.gz\` says which extension has a file.)"
+  echo
+}
+
+# pc_section NAME: the draft's part on pkg-config requirements, from
+# $work/missing-pcs.
+pc_section()
+{
+  name=$1
+  first_file=$(head -n 1 "$work/missing-pcs" | cut -f 1)
+  first_module=$(head -n 1 "$work/missing-pcs" | cut -f 2)
+  echo "## pkg-config modules its dependencies don't bring"
+  echo
+  echo "These \`.pc\` files require modules (\`Requires\` or"
+  echo "\`Requires.private\`) whose \`.pc\` file is in an extension that"
+  echo "neither \`$name\` nor its \`.dep\` tree names, so"
+  echo "\`pkg-config --cflags\` or \`--libs\` on the first fails (\"Package"
+  echo "... not found\") or, with \`--static\`, the private ones do:"
+  echo
+  echo "| File | Requires | Which extension has it |"
+  echo "|---|---|---|"
+  awk -F '\t' '{
+    n = split($3, ext, " "); has = ""
+    for (i = 1; i <= n; i++) has = has (i > 1 ? ", " : "") "`" ext[i] "`"
+    printf "| `%s` | `%s` | %s |\n", $1, $2, has
+  }' "$work/missing-pcs"
+  echo
+  echo "Adding the extension in the last column to \`$name.dep\` fixes a row."
+  echo
+  echo "### How to check"
+  echo
+  echo "On a Tiny Core booted with \`base norestore\`:"
+  echo
+  echo "    tce-load -wi ${name%.tcz}"
+  echo "    pkg-config --cflags --libs --static $(basename "$first_file" .pc)    # \"Package '$first_module' not found\""
+  echo
+  echo "(The mirror's \`provides.db.gz\` says which extension has a file.)"
+  echo
+}
+
+# deps_section NAME: the draft's part on dependencies, from
+# $work/missing-deps.
+deps_section()
+{
+  name=$1
+  first_parent=$(head -n 1 "$work/missing-deps" | cut -f 1)
+  first_missing=$(head -n 1 "$work/missing-deps" | cut -f 2)
+  echo "## Dependencies the mirror doesn't have"
+  echo
+  echo "Its tree names extensions that the mirror's \`info.lst\` doesn't"
+  echo "list, so \`tce-load -wi ${name%.tcz}\` can't download them: it stops"
+  echo "at the first one (\"Error on\" and its name) and loads nothing after"
+  echo "it, \`${name%.tcz}\` included."
+  echo
+  echo "| The \`.dep\` of | Names | On the mirror? |"
+  echo "|---|---|---|"
+  awk -F '\t' '{ printf "| `%s` | `%s` | %s |\n", $1, $2, $3 }' "$work/missing-deps"
+  echo
+  echo "### How to check"
+  echo
+  echo "    wget ${mirror:-MIRROR}/info.lst ${mirror:-MIRROR}/$first_parent.dep"
+  echo "    cat $first_parent.dep"
+  echo "    grep -cxF '$first_missing' info.lst    # 0"
+  echo
+}
+
+# write_report NAME TCZ: the draft for NAME, from what was found.
+write_report()
+{
+  name=$1
+  tcz=$2
+  extension_info "$name"
+  problems=""
+  [ ! -s "$work/report" ] || problems="${problems}has instructions an i486 doesn't have
+"
+  [ ! -s "$work/missing-libs" ] || problems="${problems}needs libraries its dependencies don't bring
+"
+  [ ! -s "$work/missing-deps" ] || problems="${problems}depends on extensions the mirror doesn't have
+"
+  [ ! -s "$work/missing-pcs" ] || problems="${problems}has pkg-config requirements its dependencies don't bring
+"
+  # One, "A and B", or "A, B and C".
+  title=$(printf '%s' "$problems" | awk '
+    { line[NR] = $0 }
+    END {
+      text = line[1]
+      for (i = 2; i <= NR; i++) text = text (i == NR ? " and " : ", ") line[i]
+      print text
+    }')
+  {
+    echo "# $name${series:+ ($series)} $title"
+    echo
+    echo "A draft for Tiny Core's forum or the extension's maintainer, written"
+    echo "by tcz-kit's tcz-scan-deps on $(date -u +%Y-%m-%d). Check it, fill in"
+    echo "\"What happened\", and cut what doesn't apply before sending."
+    echo
+    echo "## The extension"
+    echo
+    echo "- \`$name\`${mirror:+ from $mirror}"
+    echo "- Version: $version${mirror:+ (from its .info)}"
+    echo "- Extension_by: $maintainer"
+    echo "- md5: $(md5sum "$tcz" | cut -d ' ' -f 1)"
+    echo
+    [ ! -s "$work/report" ] || sse_section "$name"
+    [ ! -s "$work/missing-libs" ] || libs_section "$name"
+    [ ! -s "$work/missing-pcs" ] || pc_section "$name"
+    [ ! -s "$work/missing-deps" ] || deps_section "$name"
+    echo "## What happened"
+    echo
+    echo "Fill in what you ran, on which machine or emulator, and what it"
+    echo "printed, then delete these lines. For example:"
+    echo
+    if [ -s "$work/report" ]; then
+      if grep -qx simd "$work/groups"; then
+        echo "- crispy-doom stopped with \"Illegal instruction\" in libSDL2 at its first frame, on QEMU's $qemu_cpu CPU."
+      elif grep -qx ppro "$work/groups"; then
+        echo "- PROGRAM stopped with \"Illegal instruction\" in LIBRARY when it DID WHAT, on QEMU's 486 CPU, which refuses \`cmov\` and \`fucomi\`."
+      elif grep -qx cpuid "$work/groups"; then
+        echo "- Read in the source (FILE, FUNCTION): \`cpuid\` with no EFLAGS.ID test before it. QEMU's 486 runs \`cpuid\`, so no test there shows it; on a 486 without CPUID it stops at \"Illegal instruction\"."
+      else
+        echo "- PROGRAM stopped with \"Illegal instruction\" in LIBRARY when it DID WHAT, on WHICH MACHINE."
+      fi
+    fi
+    [ ! -s "$work/missing-libs" ] || echo "- python3 stopped at \"import xml.parsers.expat\": \"libexpat.so.1: cannot open shared object file\"."
+    [ ! -s "$work/missing-deps" ] || echo "- tce-load -wi sdl2_mixer-dev stopped with \"Error on opusfile-dev.tcz\"."
+    [ ! -s "$work/missing-pcs" ] || echo "- pkg-config --libs --static cairo stopped with \"Package 'xext' not found\"."
+  } > "$report/$name.md"
+}
+
+# own_kit_note DIR: which kit built the release in DIR, from its
+# sources archive's tcz-sources.txt ("tcz-kit        git DESCRIBE, ..."),
+# against this kit's history.
+own_kit_note()
+{
+  archive=$(find "$1" -maxdepth 1 -name '*-src.tar.gz' | sort | head -n 1)
+  if [ -z "$archive" ]; then
+    echo "it has no sources archive, so it was built before tcz-kit 24 or without make sources: which kit, and so which CPU its own scan checked, isn't recorded. Rebuild it with this kit for a scan with symbols."
+    return 0
+  fi
+  described=$(tar -xzOf "$archive" --wildcards '*/tcz-sources.txt' 2> /dev/null \
+    | sed -n 's/^tcz-kit  *git \([^ ,]*\).*/\1/p' | head -n 1)
+  described=${described%-dirty}
+  case $described in
+    *-g[0-9a-f]*) commit=${described##*-g} ;;
+    *) commit=$described ;;
+  esac
+  if [ -z "$commit" ]; then
+    echo "its sources archive doesn't say which kit built it."
+  elif ! git -C "$KIT_DIR" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+    echo "built with tcz-kit $described (this kit has no git to compare it with)."
+  elif [ "$(git -C "$KIT_DIR" rev-parse --verify --quiet "$commit^{commit}" || true)" = "$(git -C "$KIT_DIR" rev-parse HEAD)" ]; then
+    echo "built with this kit ($described)."
+  elif git -C "$KIT_DIR" merge-base --is-ancestor "$commit" HEAD 2> /dev/null; then
+    echo "built with an older tcz-kit ($described): its own scan checked what that kit did, maybe another CPU. Rebuild it with this kit for a scan with symbols at $cpu_name."
+  else
+    echo "built with tcz-kit $described, which isn't in this kit's history."
+  fi
+}
+
+# The extensions the package's own .dep files bring (with
+# --package-dep), from the .dep files in DIR: one name per line, in
+# $work/package-tree. The rest are only the test's (TEST_DEPS).
+: > "$work/package-tree"
+if [ -n "$package_deps" ]; then
+  {
+    # shellcheck disable=SC2086 # one argument per file
+    cat $package_deps | tr -d ' \t\r' | awk 'NF { print "START", $0 }'
+    for f in "$dir"/*.tcz.dep; do
+      [ -f "$f" ] || continue
+      parent=$(basename "$f" .dep)
+      tr -d ' \t\r' < "$f" | awk -v parent="$parent" 'NF { print parent, $0 }'
+    done
+  } | awk '
+    { child = $2; if (child !~ /\.tcz$/) child = child ".tcz"; kids[$1] = kids[$1] " " child }
+    END {
+      queue[1] = "START"; n = 1
+      for (i = 1; i <= n; i++) {
+        count = split(kids[queue[i]], k, " ")
+        for (j = 1; j <= count; j++) if (!(k[j] in seen)) { seen[k[j]] = 1; queue[++n] = k[j]; print k[j] }
+      }
+    }' | sort -u > "$work/package-tree"
+fi
+# test_only NAME: true when --package-dep was given and NAME isn't in
+# the package's tree.
+test_only()
+{
+  [ -n "$package_deps" ] && ! grep -qxF "$1" "$work/package-tree"
+}
+
+for own_dir in $own_dirs; do
+  say "note: your package's extensions in $own_dir: $(own_kit_note "$own_dir")"
+done
+
+scanned=0
+flagged=0
+own_flagged=""
+test_flagged=""
+for tcz in "$dir"/*.tcz; do
+  [ -f "$tcz" ] || continue
+  name=$(basename "$tcz")
+  case "$skip " in *" $name "*) continue ;; esac
+  if [ -n "$only" ]; then
+    case "$only " in *" $name "*) ;; *) continue ;; esac
+  fi
+  rm -rf "$work/root"
+  case " $own " in
+    *" $name "*)
+      # Your other package's: instructions only, stripped, as a note.
+      unsquashfs -n -d "$work/root" "$tcz" > /dev/null || die "$tcz: unsquashfs failed."
+      find "$work/root" -type f | sort | while read -r file; do
+        is_elf "$file" || continue
+        out=$("$KIT_DIR/bin/tcz-scan-sse" --cpu "$cpu" --stripped "$file")
+        total=$(printf '%s\n' "$out" | sed -n '1s/.*: \([0-9]*\) instruction(s).*/\1/p')
+        [ "${total:-0}" -eq 0 ] || printf '  %s: %s\n%s\n' "${file#"$work/root"}" "$total" \
+          "$(printf '%s\n' "$out" | sed -n '2s/^  /    /p')"
+      done > "$work/own-report"
+      if [ -s "$work/own-report" ]; then
+        own_flagged="$own_flagged $name"
+        say "note: $name, your package's, has instructions $cpu_name lacks (stripped, by mnemonic; its own build's scan, with symbols and its allowlist, says whether each is behind a CPU check):"
+        cat "$work/own-report"
+      fi
+      continue ;;
+  esac
+  scanned=$((scanned + 1))
+  unsquashfs -n -d "$work/root" "$tcz" > /dev/null || die "$tcz: unsquashfs failed."
+  # Files, not symlinks: a library's links name the same file.
+  find "$work/root" -type f | sort > "$work/files"
+  : > "$work/elf"
+  : > "$work/report"
+  while read -r file; do
+    is_elf "$file" || continue
+    echo "$file" >> "$work/elf"
+    out=$("$KIT_DIR/bin/tcz-scan-sse" --cpu "$cpu" --stripped "$file")
+    total=$(printf '%s\n' "$out" | sed -n '1s/.*: \([0-9]*\) instruction(s).*/\1/p')
+    if [ "${total:-0}" -gt 0 ]; then
+      {
+        echo "  ${file#"$work/root"}: $total"
+        printf '%s\n' "$out" | sed -n '2s/^  /    /p'
+      } >> "$work/report"
+    fi
+  done < "$work/files"
+
+  : > "$work/missing-deps"
+  : > "$work/missing-libs"
+  : > "$work/missing-pcs"
+  if [ -n "$deps_check" ]; then
+    tree_edges "$name" > "$work/tree"
+    check_deps
+    [ -z "$libs_check" ] || check_libs "$name"
+    [ -z "$pcs_check" ] || check_pc "$name"
+  fi
+
+  if [ -s "$work/report" ] || [ -s "$work/missing-libs" ] || [ -s "$work/missing-deps" ] || [ -s "$work/missing-pcs" ]; then
+    flagged=$((flagged + 1))
+    if test_only "$name"; then
+      test_flagged="$test_flagged $name"
+      label=" (only the test's: TEST_DEPS brings it, the package doesn't)"
+    else
+      label=""
+    fi
+    if [ -s "$work/report" ]; then
+      say "WARNING: $name$label has instructions $cpu_name lacks:"
+      cat "$work/report"
+    fi
+    if [ -s "$work/missing-libs" ]; then
+      say "WARNING: $name$label needs libraries that neither it, its tree nor core.gz has:"
+      awk -F '\t' '{
+        if ($3 != "") has = "in " $3
+        else if ($4 != "") has = "no extension has it; other versions: " $4
+        else has = "no extension has it"
+        printf "  %s needs %s (%s)\n", $1, $2, has
+      }' "$work/missing-libs"
+    fi
+    if [ -s "$work/missing-pcs" ]; then
+      say "WARNING: $name's .pc files require modules its dependencies don't bring:"
+      awk -F '\t' '{ printf "  %s requires %s (in %s)\n", $1, $2, $3 }' "$work/missing-pcs"
+    fi
+    if [ -s "$work/missing-deps" ]; then
+      say "WARNING: $name's tree names extensions the mirror doesn't have:"
+      awk -F '\t' '{ printf "  %s.dep names %s\n", $1, $2 }' "$work/missing-deps"
+    fi
+    if [ -n "$report" ]; then
+      write_report "$name" "$tcz"
+      say "a draft to send to Tiny Core: $report/$name.md"
+    fi
+  fi
+done
+
+checks="instructions $cpu_name lacks"
+[ -z "$deps_check" ] || checks="$checks, missing dependencies"
+[ -z "$libs_check" ] || checks="$checks, missing libraries"
+[ -z "$pcs_check" ] || checks="$checks, missing pkg-config requirements"
+if [ "$scanned" -eq 0 ]; then
+  say "no dependencies to scan in $dir."
+elif [ "$flagged" -eq 0 ]; then
+  say "$scanned extension(s) checked for $checks: nothing found."
+else
+  say "$flagged of $scanned extension(s) checked for $checks have findings (above).
+Instructions: a CPU check in their code can make them harmless; a test
+that runs that code tells. A missing library matters if something
+loads that file. A missing pkg-config module stops a build against it.
+A missing dependency stops tce-load -wi. If one gets
+in your way, replace the extension or make a variant
+(writing-a-package.md, section 1), and send the draft."
+fi
+if [ -n "$test_flagged" ]; then
+  say "only for the test (TEST_DEPS), not loaded by the package:$test_flagged"
+fi
+if [ -n "$own_flagged" ]; then
+  say "your packages' (LOCAL_DEP_DIRS), notes above, no draft:$own_flagged"
+fi
