@@ -1441,6 +1441,53 @@ SHA256SUMS.sig SHA256SUMS`, then `sha256sum -c SHA256SUMS`. To try
 it all without GitLab or the real key, follow
 [rehearsing a release](rehearsing-a-release.md).
 
+### Pointers, and GitHub
+
+`make release` writes `NAME.tcz.pointer` next to each `.tcz` of
+`release/<version>/` when `PROJECT_URL` or `GITHUB_URL` is set
+(decisions.md, 36). It says the file's size and sha256, its target,
+the release it comes from and the release link of each host:
+
+```
+version tcz-pointer/1
+name foo.tcz
+target tinycore
+size 9150464
+sha256 ...
+source https://gitlab.com/linichotmailca/foo-tcz/-/releases/1.0
+url https://gitlab.com/linichotmailca/foo-tcz/-/releases/1.0/downloads/foo.tcz
+url https://github.com/linic/foo-tcz/releases/download/1.0/foo.tcz
+```
+
+`SHA256SUMS` lists the pointers, so `make publish`'s signature covers
+them; a pointer mirror checks it, then signs the pointers it serves
+with its own key. Nothing else is needed for the package to be on a
+pointer mirror that trusts its project and key.
+
+The target is `POINTER_TARGET`: `tinycore` for a package that runs on
+an i486, `tinycore-pentium2` with `TCZ_CPU = pentium2` (and
+`tinycore-i586`). A machine is offered only the targets it says it
+runs, so a package that needs a Pentium II isn't offered to one that
+doesn't say it has one.
+
+To publish on GitHub too:
+
+```make
+GITHUB_URL = https://github.com/linic/foo-tcz
+```
+
+`make publish` then publishes the same folder and tag on GitHub after
+GitLab (`tcz-gh-release`), with gh signed in (`gh auth login`), and
+the same checks: HEAD must be a branch's tip on both, so push to both
+remotes first. GitHub takes files up to 2 GiB, so a large sources
+archive is a plain asset there. `make publish-check` runs both dry
+runs. A GitHub release that's there already stops it; `make publish`
+leaves the GitLab one alone in the same way.
+
+The pointers name the addresses `config.mk` has when `make release`
+runs: after a change to `PROJECT_URL` or `GITHUB_URL`, make the
+release again.
+
 ### A new kit
 
 To move a package to a newer kit:
@@ -1519,7 +1566,9 @@ To move a package to a newer kit:
   directly scans at i486, whatever `TCZ_CPU` says.
 - `make publish` needs `PROJECT_URL`, `SIGNING_KEY` (the key's file)
   and, best, `SIGNING_KEY_FPR`; `make publish-check` checks them
-  without publishing.
+  without publishing. `GITHUB_URL` publishes on GitHub too ("Pointers,
+  and GitHub"), and `make release` writes pointers once either URL is
+  set.
 - `TEST_DEPS` are checked against the mirror's `.md5.txt` and Tiny
   Core's own list (`TC_REFERENCE`), not pinned: a package that pinned
   its test's extensions by sha256 and moves them to `TEST_DEPS` trades

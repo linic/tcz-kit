@@ -1275,3 +1275,59 @@ The costs: gpg and glab on the build machine; a key per publishing
 repository, its public part committed; a project that's public (the
 checks read it anonymously); a fix to `core-glab-release` copied by
 hand.
+
+## 36. Pointers in each release, and the same release on GitHub
+
+`make release` writes a publisher pointer, `NAME.tcz.pointer`, next to
+each `.tcz` of the release (`bin/tcz-release-pointers`): the file's
+size and sha256, the target it runs on, the release it comes from, and
+the release link of each host the package publishes to, GitLab's
+first. `SHA256SUMS` lists the pointers like every other file, so the
+signature `make publish` makes covers them. The format is
+tcz-pointer-mirror's. A pointer mirror reads the pointers of the
+releases it trusts, checks that signature against the publisher's
+key, merges the pointers of the same file from GitLab and GitHub into
+one, signs it with its own key and serves it to Tiny Core, whose
+patched `tce-load` downloads each `.tcz` from its release.
+
+Why the package writes them: it's what knows its files, its target
+and where it publishes them, and the release is where its files are
+stored, once. The mirror stores no file of its own.
+
+Why before the upload, and unsigned: a release link's address is
+known before anything is uploaded
+(`PROJECT_URL/-/releases/VERSION/downloads/NAME`,
+`GITHUB_URL/releases/download/VERSION/NAME`), so the pointer can be in
+`SHA256SUMS` and the publisher keeps one key, its GPG key. The mirror
+checks that signature with gpgv on its own machine, so Tiny Core needs
+no gnupg: it checks only the mirror's Ed25519 signature, with the
+`openssl.tcz` that https already needs. The mirror also downloads
+each file before it signs, so a link that doesn't serve the right
+bytes is found there.
+
+Why the target follows `TCZ_CPU`: the kit compiles with Tiny Core's
+own libraries, so what sets one package's target apart from another's
+is the oldest CPU its programs run on, which `TCZ_CPU` already says
+(`tinycore` for an i486, official Tiny Core's level;
+`tinycore-pentium2` for a package that needs a Pentium II). A package
+built otherwise sets `POINTER_TARGET` itself.
+
+Why GitHub too (`GITHUB_URL`, `bin/tcz-gh-release`): the same files on
+two hosts, run by two companies, so one host being down or changing
+its terms doesn't stop installs; the mirror lists both links. The
+GitHub release is the same folder and tag, with the same checks as
+tcz-glab-release and the signature tcz-glab-release made.
+tcz-glab-release stays core-kit's copy, unchanged (section 34).
+
+`bin/tcz-make-pointer`, which writes one pointer, is tcz-pointer-
+mirror's `tools/make-pointer.sh`, copied at a fixed commit and changed
+only in its header and its name: the mirror keeps the one writer, so
+every package writes the same pointer for the same file.
+
+The costs: changing `PROJECT_URL` or `GITHUB_URL` after `make release`
+means making the release again, since its pointers name the old
+address; every push goes to both hosts, since each release is checked
+against HEAD there; gh signed in on the publishing machine; a fix to
+the writer copied by hand from the mirror. Releases published before
+pointers existed have none; a mirror writes theirs from `SHA256SUMS`.
+

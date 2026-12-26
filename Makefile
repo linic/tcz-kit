@@ -45,8 +45,9 @@
 #                     Tiny Core's image; skipped without Docker)
 #   make compare-test make compare-bases and tcz-compare-builds (the
 #                     compile in an image skipped without Docker)
-#   make publish-test tcz-glab-release and make publish, with a
-#                     throwaway key, a local project and a stand-in glab
+#   make publish-test tcz-glab-release, tcz-gh-release, the pointers a
+#                     release lists and make publish, with a throwaway
+#                     key, local projects and stand-ins for glab and gh
 #   make boot-test    make qemu-boot on the example: another CPU,
 #                     TEST_DEPS and script, nothing built again
 #   make host-setup   install the tools (Debian/Ubuntu, uses sudo)

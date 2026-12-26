@@ -68,6 +68,13 @@ What to look for:
 - **The pinning lines:** one per file, `FILE SHA256
   PROJECT_URL/-/releases/VERSION/downloads/FILE`.
 - **gpgv:** "Good signature".
+- **Pointers:** plain `make` writes them from `config.mk`'s
+  `PROJECT_URL`, so `release/VERSION/` has a `NAME.tcz.pointer` per
+  `.tcz` naming the real project, as it will be published, and
+  SHA256SUMS lists them. Don't pass the stand-in's path to `make`
+  itself: a pointer needs an https URL, so the release stops.
+  `tests/publish/run.sh` rehearses `GITHUB_URL` too, with a stand-in
+  gh.
 
 The refusals, each with nothing uploaded:
 

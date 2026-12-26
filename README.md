@@ -159,9 +159,9 @@ Each step runs the ones before it, so `make` alone does everything.
 | `make symbols` | `NAME-VERSION-symbols.tar.xz`: the unstripped copies of the programs (those `tcz-normalize` stripped, and `SYMBOLS`'), each checked against what ships; `make release` puts it in `release/<version>/` | `tcz-symbols` |
 | `make compare-bases` | the package compiled again in `TC_IMAGE_CHECK` into `build/check/`, its `.tcz` files compared with this build's, then the staged trees of those that differ; skipped, with a line, without `TC_IMAGE_CHECK` or a Dockerfile that takes `TC_IMAGE` | `tcz-compare-builds` |
 | `make sources` | `NAME-VERSION-src.tar.gz`: the package, the kit and `SOURCE_FILES`; `make` in it, unpacked, builds the same release | `tcz-sources` |
-| `make` | all of the above, then copy to `release/<version>/`, with `SHA256SUMS` over every file and `built-from.txt` (the commit) | |
-| `make publish` | `release/<version>/` as a signed GitLab release of `PROJECT_URL`, its `SHA256SUMS` signed with `SIGNING_KEY`'s key (writing-a-package.md, "A new release") | `tcz-glab-release` |
-| `make publish-check` | every check `make publish` makes, then a stop: what it would sign and upload, with nothing signed or sent | `tcz-glab-release` (`GLAB_DRY_RUN=yes`) |
+| `make` | all of the above, then copy to `release/<version>/`, with a pointer per `.tcz` (when `PROJECT_URL` or `GITHUB_URL` is set), `SHA256SUMS` over every file and `built-from.txt` (the commit) | `tcz-release-pointers` |
+| `make publish` | `release/<version>/` as a signed GitLab release of `PROJECT_URL`, its `SHA256SUMS` signed with `SIGNING_KEY`'s key, then the same release on GitHub when `GITHUB_URL` is set (writing-a-package.md, "A new release") | `tcz-glab-release`, `tcz-gh-release` |
+| `make publish-check` | every check `make publish` makes, then a stop: what it would sign and upload, with nothing signed or sent | `tcz-glab-release`, `tcz-gh-release` (dry runs) |
 | `make tc-report REPORT_TCZ="..."` | the same drafts, for official extensions named: one a package replaces or loads without its `.dep`, one `tcz-get-deps` stopped at | `tcz-get-deps --no-tree`, `tcz-scan-deps` |
 
 Also: `make qemu-shell` (an interactive Tiny Core in your terminal,
@@ -193,6 +193,9 @@ run under busybox, so they work inside Tiny Core too, and so do
 | `bin/tcz-symbols` | check each unstripped copy against the program that ships (its code), and pack them, the same bytes from the same build |
 | `bin/tcz-compare-builds` | compare two builds' `.tcz` files, then the staged trees of those that differ, file by file (`make compare-bases`) |
 | `bin/tcz-glab-release` | publish a release folder as a signed GitLab release (core-kit's `core-glab-release`, under tcz-kit's name) |
+| `bin/tcz-gh-release` | publish a release folder as a signed GitHub release, the same files and tag as the GitLab one |
+| `bin/tcz-release-pointers` | a publisher pointer per `.tcz` of a release folder: size, sha256, target, source, each host's release link |
+| `bin/tcz-make-pointer` | write one pointer file (tcz-pointer-mirror's `tools/make-pointer.sh`, under tcz-kit's name) |
 | `bin/tcz-reuse-lint` | `reuse lint`, refusing a REUSE tool older than 3.0 (core-kit's `core-reuse-lint`, under tcz-kit's name) |
 | `bin/tcz-git` | a Rust program's git dependencies, as its `Cargo.lock` pins them: list them, fetch each commit alone, hand its files on as a tar |
 | `bin/tcz-crates` | a Rust program's crates as its `Cargo.lock` pins them: list them, download them checked, unpack them for an offline cargo build |
@@ -252,6 +255,8 @@ Set them in the package's `config.mk`, or on the command line
 | `PROJECT_URL` | none | for `make publish`: the package's GitLab project, `https://gitlab.com/GROUP/NAME-tcz` |
 | `SIGNING_KEY` | none | for `make publish`: the signing key's public part, a file in the package's repository |
 | `SIGNING_KEY_FPR` | none | for `make publish`: the fingerprint `SIGNING_KEY`'s file must hold; another key stops it before signing |
+| `GITHUB_URL` | none | the package's GitHub repository, `https://github.com/OWNER/NAME-tcz`: `make publish` publishes the same release there too |
+| `POINTER_TARGET` | `tinycore`, or `tinycore-TCZ_CPU` when `TCZ_CPU` isn't `i486` | what the package's programs need, written in its pointers: Tiny Core's libraries and the lowest CPU |
 | `COMPILE_DOCKERFILE` | `Dockerfile` | the Dockerfile compare-bases reads for `ARG TC_IMAGE` |
 | `IMAGE_TCZ` | none | official extensions a compile image loads without their `.dep`, each pinned by `IMAGE_TCZ_SHA256_<name>` (`make image-tcz`) |
 

@@ -1,0 +1,156 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Publishes a release folder as a GitHub release, signed, from this
+# machine: "make publish" in a package runs it after tcz-glab-release
+# when GITHUB_URL is set (tcz.mk), so the same files, under the same
+# tag, are on both hosts. Needs git, gpg holding the signing key's
+# secret part, and gh, GitHub's command line, signed in ("gh auth
+# login").
+#
+#   tcz-gh-release NAME VERSION DIR GITHUB_URL KEY NOTES
+#
+# The same arguments as tcz-glab-release, with GITHUB_URL, the
+# repository https://github.com/OWNER/NAME, in place of the GitLab
+# project. It makes the same checks before anything is signed or
+# uploaded:
+#   - nothing tracked differs from HEAD, and DIR was made from HEAD
+#     (built-from.txt);
+#   - SHA256SUMS matches its files, each a plain file name;
+#   - HEAD is the tip of a branch at GITHUB_URL (git push there
+#     first), and the tag VERSION, if it's there, names HEAD. Read
+#     anonymously: the repository must be public.
+# Then the signature: SHA256SUMS.sig, made with KEY's key if it isn't
+# there or doesn't check (tcz-glab-release has made it already when
+# both hosts are published), and checked with gpgv against KEY alone.
+# gh uploads SHA256SUMS' files, SHA256SUMS, SHA256SUMS.sig and KEY,
+# and creates the tag VERSION on HEAD if it isn't there.
+#
+# A release that's there already is left alone, and the run stops
+# before uploading anything: delete it (gh release delete VERSION
+# --repo GITHUB_URL) to publish it again. GitHub takes files up to
+# 2 GiB each, so nothing goes elsewhere, unlike GitLab's 100 MB.
+#
+# GH_KEY_FINGERPRINT, when set, is the fingerprint KEY must have.
+# GH_DRY_RUN=yes ("make publish-check") runs every check, says what
+# it would sign and upload, and stops: gh and the key's secret part
+# needn't be here.
+#
+# It ends with a line per file, FILE SHA256 URL, as tcz-glab-release
+# does: GITHUB_URL/releases/download/VERSION/FILE.
+#
+# Runs on the build machine.
+##################################################################
+
+set -eu
+PROG='tcz-gh-release'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+[ $# -eq 6 ] || die "usage: tcz-gh-release NAME VERSION DIR GITHUB_URL KEY NOTES"
+name=$1
+version=$2
+dir=$3
+github_url=${4%/}
+key=$5
+notes=$6
+
+need git git
+need gpg gnupg
+need gpgv gpgv
+dry_run=${GH_DRY_RUN:-no}
+case $dry_run in yes|no) ;; *) die "GH_DRY_RUN is '$dry_run': yes or no" ;; esac
+[ "$dry_run" = yes ] || need gh gh
+
+if [ -z "$name" ] || [ -z "$version" ]; then die "NAME and VERSION can't be empty"; fi
+# gh names a repository HOST/OWNER/NAME.
+case $github_url in
+  https://*/*/*) repo=${github_url#https://} ;;
+  *) die "GITHUB_URL is '$github_url': https://github.com/OWNER/NAME" ;;
+esac
+[ -f "$key" ] || die "no $key: the signing key's public part (gpg --export --armor)"
+key=$(cd "$(dirname "$key")" && pwd)/$(basename "$key")
+for f in SHA256SUMS built-from.txt; do
+  [ -f "$dir/$f" ] || die "no $dir/$f: make the release folder first (make release; README, \"Publishing\")"
+done
+
+# HEAD, clean, and what DIR was made from.
+head=$(git rev-parse HEAD)
+[ -z "$(git status --porcelain --untracked-files=no)" ] \
+  || die "the working tree has uncommitted changes (git status): commit them, make the release folder again, then publish"
+built_from=$(cat "$dir/built-from.txt")
+[ "$built_from" = "$head" ] \
+  || die "$dir/ was made from '$built_from', not HEAD ($head): make it again"
+
+# The files: SHA256SUMS' names, which must match and be plain names.
+(cd "$dir" && sha256sum --check --quiet --strict SHA256SUMS) \
+  || die "$dir/SHA256SUMS doesn't match its files"
+awk 'NF != 2 { exit 1 }' "$dir/SHA256SUMS" || die "$dir/SHA256SUMS has a line that isn't SHA256 FILE"
+files=$(awk '{ sub(/^\*/, "", $2); print $2 }' "$dir/SHA256SUMS")
+[ -n "$files" ] || die "$dir/SHA256SUMS lists no file"
+for f in $files; do
+  case $f in
+    *[!A-Za-z0-9._+-]*|.*) die "$dir/SHA256SUMS names '$f': only plain file names can be published" ;;
+    SHA256SUMS|SHA256SUMS.sig|"$(basename "$key")") die "$dir/SHA256SUMS names '$f', which is published next to it" ;;
+  esac
+done
+printf '%s\n' "$files" | grep -qxF "$notes" || die "NOTES, '$notes', isn't one of $dir/SHA256SUMS' files"
+
+# What GitHub has: HEAD as a branch's tip, and the tag, if it's there.
+refs=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$github_url.git") \
+  || die "can't list $github_url.git: is the repository there, and public?"
+printf '%s\n' "$refs" | awk -v h="$head" '$1 == h && $2 ~ /^refs\/heads\// { on = 1 } END { exit !on }' \
+  || die "HEAD ($head) isn't the tip of a branch at $github_url: git push there first"
+tagged=$(printf '%s\n' "$refs" | awk -v t="refs/tags/$version" '
+  $2 == t "^{}" { peeled = $1 } $2 == t { plain = $1 }
+  END { print (peeled != "" ? peeled : plain) }')
+[ -z "$tagged" ] || [ "$tagged" = "$head" ] \
+  || die "the tag $version at $github_url names $tagged, not HEAD ($head)"
+
+# The signature, checked against KEY alone (gpgv, with a keyring of
+# it). One already there that checks is kept.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+gpg --dearmor < "$key" > "$tmp/key.gpg"
+fingerprint=$(gpg --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" { print $10; exit }')
+[ -n "$fingerprint" ] || die "no key in $key"
+want=$(printf '%s' "${GH_KEY_FINGERPRINT:-}" | tr -d ' ' | tr a-f A-F)
+[ -z "$want" ] || [ "$want" = "$fingerprint" ] \
+  || die "$key holds the key $fingerprint, not $want (GH_KEY_FINGERPRINT): a stale or wrong key file?"
+if [ "$dry_run" = yes ]; then
+  say "dry run: every check passed; nothing was signed or uploaded"
+  say "it would publish \"$name $version\" at $github_url/releases/tag/$version${tagged:+ (the tag is there already, on HEAD)}:"
+  for f in $files; do echo "  $f"; done
+  exit 0
+fi
+sig=$dir/SHA256SUMS.sig
+if ! gpgv --keyring "$tmp/key.gpg" "$sig" "$dir/SHA256SUMS" > /dev/null 2>&1; then
+  say "signing $dir/SHA256SUMS with $fingerprint ($(basename "$key")'s key)"
+  gpg --yes --local-user "$fingerprint" --detach-sign --output "$sig" "$dir/SHA256SUMS"
+  gpgv --keyring "$tmp/key.gpg" "$sig" "$dir/SHA256SUMS" > /dev/null 2>&1 \
+    || die "$sig doesn't check against $key"
+fi
+
+# A release that's there already: left alone.
+if gh release view "$version" --repo "$repo" > /dev/null 2>&1; then
+  die "$github_url has a release $version already: nothing uploaded (gh release delete $version --repo $github_url, to publish it again)"
+fi
+
+case $notes in
+  *.md) cp "$dir/$notes" "$tmp/notes.md" ;;
+  *) { echo '```'; cat "$dir/$notes"; echo '```'; } > "$tmp/notes.md" ;;
+esac
+
+cd "$dir"
+# $files: plain names, checked above.
+# shellcheck disable=SC2086
+gh release create "$version" --repo "$repo" --title "$name $version" \
+  --target "$head" --notes-file "$tmp/notes.md" $files SHA256SUMS SHA256SUMS.sig "$key"
+
+say "published. Each file, as a release.txt or sources.txt pins it:"
+for f in $files; do
+  echo "$f $(sha256_of "$f") $github_url/releases/download/$version/$f"
+done

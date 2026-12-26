@@ -1,0 +1,82 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
+
+##################################################################
+# Writes a publisher pointer, NAME.tcz.pointer, next to each .tcz of a
+# release folder: "make release" runs it before it writes the
+# release's SHA256SUMS (tcz.mk).
+#
+#   tcz-release-pointers DIR VERSION TARGET GITLAB_URL GITHUB_URL
+#
+# A pointer (tcz-pointer-mirror's docs/POINTER-FORMAT.md) says what a
+# .tcz is (its size and sha256), what it runs on (TARGET: the
+# libraries and the lowest CPU, tinycore, tinycore-pentium2...), the
+# release it comes from, and where it can be downloaded. A pointer
+# mirror reads the pointers of the releases it trusts, merges those of
+# the same file, signs them with its own key and serves them to Tiny
+# Core, which then downloads each .tcz from its release.
+#
+# The pointer isn't signed here. SHA256SUMS lists it, and make publish
+# signs SHA256SUMS with the release's GPG key: that signature covers
+# the pointer too, and the mirror checks it.
+#
+# GITLAB_URL is the package's GitLab project (https://gitlab.com/
+# GROUP/NAME), GITHUB_URL its GitHub repository (https://github.com/
+# OWNER/NAME); either may be empty, not both. Each pointer's URLs are
+# the release links of the hosts given, GitLab's first, known before
+# anything is uploaded:
+#   GitLab: GITLAB_URL/-/releases/VERSION/downloads/NAME
+#   GitHub: GITHUB_URL/releases/download/VERSION/NAME
+# Its source, the release page: GitLab's when GITLAB_URL is given,
+# else GitHub's (GITHUB_URL/releases/tag/VERSION).
+#
+# A release made with one URL and published with another would name
+# the wrong address, so make publish's checks (built from HEAD, the
+# config.mk that made it) keep the two together.
+#
+# Runs on the build machine; POSIX sh, and busybox.
+##################################################################
+
+set -eu
+PROG='tcz-release-pointers'
+KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=SCRIPTDIR/../lib/common.sh
+. "$KIT_DIR/lib/common.sh"
+
+[ $# -eq 5 ] || die "usage: tcz-release-pointers DIR VERSION TARGET GITLAB_URL GITHUB_URL"
+dir=$1
+version=$2
+target=$3
+gitlab=${4%/}
+github=${5%/}
+
+[ -d "$dir" ] || die "no $dir: the release folder"
+[ -n "$version" ] || die "VERSION can't be empty"
+[ -n "$gitlab$github" ] || die "neither a GitLab nor a GitHub URL: nowhere to download from"
+for url in "$gitlab" "$github"; do
+  case $url in
+    ''|https://*/*) ;;
+    *) die "'$url' isn't an https project URL" ;;
+  esac
+done
+if [ -n "$gitlab" ]; then
+  source=$gitlab/-/releases/$version
+else
+  source=$github/releases/tag/$version
+fi
+
+found=0
+for tcz in "$dir"/*.tcz; do
+  [ -f "$tcz" ] || continue
+  name=$(basename "$tcz")
+  set --
+  [ -z "$gitlab" ] || set -- "$@" "$gitlab/-/releases/$version/downloads/$name"
+  [ -z "$github" ] || set -- "$@" "$github/releases/download/$version/$name"
+  "$KIT_DIR/bin/tcz-make-pointer" --target "$target" --source-url "$source" \
+    "$tcz" "$name" "$@" > "$tcz.pointer.new"
+  mv "$tcz.pointer.new" "$tcz.pointer"
+  found=$((found + 1))
+done
+[ "$found" -gt 0 ] || die "no .tcz in $dir"
+say "$found pointer(s) for target $target, from $source"

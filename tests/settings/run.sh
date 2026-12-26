@@ -16,6 +16,8 @@
 #     QEMU_CPU set by the package wins; an unknown CPU stops make.
 #   - TCZ_REFERENCE: Tiny Core's own site's tcz directory, exported;
 #     empty with TC_REFERENCE empty.
+#   - POINTER_TARGET follows TCZ_CPU (tinycore for an i486,
+#     tinycore-CPU otherwise), and a package's own wins.
 #
 # "make check" runs it.
 #
@@ -66,6 +68,8 @@ show-cpu:
 	@echo "\$(QEMU_CPU) \$(lastword \$(TCZ_SCAN_SSE))"
 show-reference:
 	@echo "[\$\$TCZ_REFERENCE]"
+show-target:
+	@echo "\$(POINTER_TARGET)"
 uses-old-mirror:
 	@echo "\$(TCZ_MIRROR)/foo.tcz"
 plain:
@@ -116,5 +120,14 @@ expect "TCZ_REFERENCE: Tiny Core's own site's tcz directory, exported" \
 run no-reference 'TC_REFERENCE =' show-reference
 expect "TC_REFERENCE empty: TCZ_REFERENCE empty, no check" [ "$(cat "$work/no-reference.out")" = "[]" ]
 
+run target-default '' show-target
+expect "POINTER_TARGET's default: tinycore, official Tiny Core's i486" [ "$(cat "$work/target-default.out")" = tinycore ]
+run target-p2 'TCZ_CPU = pentium2' show-target
+expect "TCZ_CPU = pentium2: POINTER_TARGET tinycore-pentium2" [ "$(cat "$work/target-p2.out")" = tinycore-pentium2 ]
+run target-i586 'TCZ_CPU = i586' show-target
+expect "TCZ_CPU = i586: POINTER_TARGET tinycore-i586" [ "$(cat "$work/target-i586.out")" = tinycore-i586 ]
+run target-own 'TCZ_CPU = pentium2
+POINTER_TARGET = millicore32' show-target
+expect "a package's own POINTER_TARGET wins" [ "$(cat "$work/target-own.out")" = millicore32 ]
 [ "$status" -eq 0 ] || die "some checks failed."
 say "all checks passed."

@@ -29,6 +29,10 @@ docs/how-a-tcz-is-made.md and docs/decisions.md.
 - `changelog.txt`: the kit's own, one line per release, the newest
   last, ending with the version (tcz-changelog's format, as a
   package's `info/changelog.txt` and core-kit's `changelog.txt`).
+- `bin/tcz-make-pointer` is tcz-pointer-mirror's `tools/make-pointer.sh`
+  (decisions.md, 36): change it there, then copy it here, changing
+  only its header and its name. It keeps its own `die`, not
+  lib/common.sh.
 - The eight files shared with core-kit (README, "Shared with
   core-kit") are core-kit's: change them there, then copy them here.
   `make shared-test` compares them with `../core-kit`. Their comments

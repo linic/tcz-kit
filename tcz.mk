@@ -417,6 +417,24 @@ PROJECT_URL ?=
 SIGNING_KEY ?=
 SIGNING_KEY_FPR ?=
 
+# GITHUB_URL: the package's GitHub repository too
+# (https://github.com/OWNER/NAME-tcz), for make publish to publish the
+# same release there after GitLab's (tcz-gh-release). Empty: GitLab
+# only.
+GITHUB_URL ?=
+
+# Pointers (tcz-release-pointers, writing-a-package.md, "Pointers"):
+# make release writes NAME.tcz.pointer for each .tcz, listed in
+# SHA256SUMS, so a pointer mirror can offer the package to Tiny Core.
+# Each names the release links of PROJECT_URL and GITHUB_URL, so make
+# release writes none when both are empty.
+# POINTER_TARGET is what the package's programs need to run, the
+# libraries and the lowest CPU: Tiny Core's own libraries, and the CPU
+# TCZ_CPU names, so tinycore for an i486 (official Tiny Core's level),
+# tinycore-pentium2 for a package that needs a Pentium II. A machine
+# is offered only the pointers of the targets it says it runs.
+POINTER_TARGET ?= tinycore$(if $(filter-out i486,$(TCZ_CPU)),-$(TCZ_CPU))
+
 # ---------------------------------------------------------------
 
 .PHONY: all release publish publish-check compare-bases sources symbols tcz companions check tinycore deps-scan tc-report image-tcz qemu-disk qemu-test qemu-test-alone qemu-boot qemu-test-peers qemu-video qemu-shell test lint host-setup clean distclean help
@@ -701,8 +719,12 @@ release: qemu-test qemu-test-alone $(PEERS_TEST) compare-bases ## Copy the teste
 	mkdir -p $(dir $(RELEASE_DIR))
 	@# cp -a keeps the hard links between NAME.tcz and NAME-VERSION.tcz.
 	cp -a $(OUT_DIR) $(RELEASE_DIR)
+	@# A publisher pointer per .tcz, before SHA256SUMS lists it: make
+	@# publish's signature then covers it.
+	$(if $(PROJECT_URL)$(GITHUB_URL),$(TCZ_KIT)/bin/tcz-release-pointers $(RELEASE_DIR) $(VERSION) \
+	  $(POINTER_TARGET) '$(PROJECT_URL)' '$(GITHUB_URL)',@echo "release: no PROJECT_URL or GITHUB_URL: no pointers")
 	@# The release's SHA256SUMS lists every file in it (the companions
-	@# too): make publish signs it and uploads what it lists.
+	@# and pointers too): make publish signs it and uploads what it lists.
 	cd $(RELEASE_DIR) && rm SHA256SUMS && sha256sum * > SHA256SUMS
 	echo "$(BUILT_FROM)" > $(RELEASE_DIR)/built-from.txt
 	@echo
@@ -716,11 +738,12 @@ release: qemu-test qemu-test-alone $(PEERS_TEST) compare-bases ## Copy the teste
 BUILT_FROM = $(shell git rev-parse HEAD 2> /dev/null)$(if $(shell git status --porcelain --untracked-files=no 2> /dev/null),-dirty)
 
 # release/VERSION/ as a GitLab release (tcz-glab-release, which checks
-# it, signs SHA256SUMS and uploads with glab), described by the main
+# it, signs SHA256SUMS and uploads with glab), then, with GITHUB_URL,
+# as a GitHub release (tcz-gh-release, gh), described by the main
 # extension's .info. VERSION is the tag: config.mk's, never one given
 # on make's command line or in the environment, which would publish a
 # release under a name config.mk doesn't have.
-publish: ## Sign release/VERSION/ and publish it as a GitLab release (PROJECT_URL, SIGNING_KEY)
+publish: ## Sign release/VERSION/ and publish it on GitLab, and GitHub with GITHUB_URL (PROJECT_URL, SIGNING_KEY)
 	@[ -n "$(PROJECT_URL)" ] && [ -n "$(SIGNING_KEY)" ] \
 	  || { echo "make publish needs PROJECT_URL and SIGNING_KEY in config.mk (writing-a-package.md, \"A new release\")" >&2; exit 1; }
 	@[ "$(origin VERSION)" = file ] \
@@ -728,6 +751,10 @@ publish: ## Sign release/VERSION/ and publish it as a GitLab release (PROJECT_UR
 	GLAB_KEY_FINGERPRINT='$(SIGNING_KEY_FPR)' \
 	$(TCZ_KIT)/bin/tcz-glab-release $(notdir $(patsubst %/,%,$(PROJECT_URL))) $(VERSION) $(RELEASE_DIR) \
 	  $(PROJECT_URL) $(SIGNING_KEY) $(NAME).tcz.info
+	@# The same release on GitHub, with the signature made above.
+	$(if $(GITHUB_URL),GH_KEY_FINGERPRINT='$(SIGNING_KEY_FPR)' GH_DRY_RUN='$(GLAB_DRY_RUN)' \
+	$(TCZ_KIT)/bin/tcz-gh-release $(notdir $(patsubst %/,%,$(PROJECT_URL))) $(VERSION) $(RELEASE_DIR) \
+	  $(GITHUB_URL) $(SIGNING_KEY) $(NAME).tcz.info)
 
 # "make publish-check": every check make publish runs, then stops,
 # saying what it would sign and upload. Nothing is signed or sent; glab
