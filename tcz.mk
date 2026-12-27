@@ -437,7 +437,7 @@ POINTER_TARGET ?= tinycore$(if $(filter-out i486,$(TCZ_CPU)),-$(TCZ_CPU))
 
 # ---------------------------------------------------------------
 
-.PHONY: all release publish publish-check compare-bases sources symbols tcz companions check tinycore deps-scan tc-report image-tcz qemu-disk qemu-test qemu-test-alone qemu-boot qemu-test-peers qemu-video qemu-shell test lint host-setup clean distclean help
+.PHONY: all release push publish publish-check compare-bases sources symbols tcz companions check tinycore deps-scan tc-report image-tcz qemu-disk qemu-test qemu-test-alone qemu-boot qemu-test-peers qemu-video qemu-shell test lint host-setup clean distclean help
 
 all: release ## Build, check, test in QEMU, copy to release/VERSION/
 
@@ -737,6 +737,15 @@ release: qemu-test qemu-test-alone $(PEERS_TEST) compare-bases ## Copy the teste
 # tags. Not in SHA256SUMS: not published.
 BUILT_FROM = $(shell git rev-parse HEAD 2> /dev/null)$(if $(shell git status --porcelain --untracked-files=no 2> /dev/null),-dirty)
 
+# The branch on every host config.mk names, checked on each (tcz-push):
+# make publish takes only a HEAD they all have. CREATE=yes makes the
+# projects that aren't there, public; without it, one that isn't there
+# stops the push, since a typo in config.mk looks the same.
+push: ## Push the branch to PROJECT_URL and GITHUB_URL, and check each has it (CREATE=yes makes those missing, public)
+	@[ -n "$(PROJECT_URL)$(GITHUB_URL)" ] \
+	  || { echo "make push needs PROJECT_URL, GITHUB_URL or both in config.mk (writing-a-package.md, \"Pushing to both hosts\")" >&2; exit 1; }
+	$(TCZ_KIT)/bin/tcz-push $(if $(filter yes,$(CREATE)),--create) '$(PROJECT_URL)' '$(GITHUB_URL)'
+
 # release/VERSION/ as a GitLab release (tcz-glab-release, which checks
 # it, signs SHA256SUMS and uploads with glab), then, with GITHUB_URL,
 # as a GitHub release (tcz-gh-release, gh), described by the main
@@ -758,7 +767,7 @@ publish: ## Sign release/VERSION/ and publish it on GitLab, and GitHub with GITH
 
 # "make publish-check": every check make publish runs, then stops,
 # saying what it would sign and upload. Nothing is signed or sent; glab
-# and the key's secret part needn't be here. Run it after git push.
+# and the key's secret part needn't be here. Run it after make push.
 publish-check: ## Check what make publish would publish, and stop before signing
 	@$(MAKE) --no-print-directory publish GLAB_DRY_RUN=yes
 

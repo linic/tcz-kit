@@ -1324,8 +1324,8 @@ conflict).
    the commit it builds from (`built-from.txt`), and publishing takes
    only a release made from the commit it tags.
 4. `make`. The result is in `release/<version>/`.
-5. `git push`, then `make publish` (below), on the machine with the
-   signing key.
+5. `make push`, then `make publish` (both below), on the machine with
+   the signing key.
 
 `release/<version>/` holds the `.tcz` files, their companions,
 `SHA256SUMS` (every file of the folder), `built-from.txt` (the commit,
@@ -1424,7 +1424,7 @@ publish before anything is signed.
 
 `make publish-check` runs every check below and stops, saying what it
 would sign and upload: nothing is signed or sent, and it needs neither
-glab nor the key's secret part. Run it after `git push`, before
+glab nor the key's secret part. Run it after `make push`, before
 `make publish`.
 
 It needs gpg with the key's secret part, and glab signed in (`glab
@@ -1478,15 +1478,64 @@ GITHUB_URL = https://github.com/linic/foo-tcz
 
 `make publish` then publishes the same folder and tag on GitHub after
 GitLab (`tcz-gh-release`), with gh signed in (`gh auth login`), and
-the same checks: HEAD must be a branch's tip on both, so push to both
-remotes first. GitHub takes files up to 2 GiB, so a large sources
-archive is a plain asset there. `make publish-check` runs both dry
-runs. A GitHub release that's there already stops it; `make publish`
-leaves the GitLab one alone in the same way.
+the same checks: HEAD must be a branch's tip on both, which is what
+`make push` does (next section). GitHub takes files up to 2 GiB, so a
+large sources archive is a plain asset there. `make publish-check`
+runs both dry runs. A GitHub release that's there already stops it;
+`make publish` leaves the GitLab one alone in the same way.
 
 The pointers name the addresses `config.mk` has when `make release`
 runs: after a change to `PROJECT_URL` or `GITHUB_URL`, make the
 release again.
+
+### Pushing to both hosts
+
+`make push` pushes the current branch to the projects `config.mk`
+names, `PROJECT_URL` and `GITHUB_URL`, then asks each which commit it
+has (`tcz-push`; decisions.md, 37). For a package that's on neither
+host yet, here a clone of its git bundle:
+
+```sh
+git clone foo-tcz.bundle foo-tcz && cd foo-tcz
+git submodule update --init
+make push               # stops: neither project is there. Are the addresses right?
+make push CREATE=yes    # creates both, public and empty, then pushes
+```
+
+It ends with a line per host:
+
+```
+tcz-push: ok: https://gitlab.com/linichotmailca/foo-tcz has main at 685e938...
+tcz-push: ok: https://github.com/linic/foo-tcz has main at 685e938...
+```
+
+- **Signing in.** Creating a project needs glab and gh signed in; so
+  does telling a private project from a missing one. Pushing is git's:
+  an SSH key on both accounts, or, over HTTPS, a credential helper
+  (`gh auth setup-git`; `glab auth login` offers one). New addresses
+  are SSH when the tool's `git_protocol` says `ssh` (glab's default),
+  HTTPS otherwise (gh's).
+- **origin** then fetches from GitLab and pushes to both, so a plain
+  `git push` reaches both too, without the check. In a clone of a
+  bundle, the bundle becomes the remote `bundle`: `git remote set-url
+  bundle NEWER.bundle && git pull --ff-only bundle main` brings a newer
+  one in.
+- **One host refused.** The other may well have the commit: git pushes
+  to one after the other, whatever the first says. The line for each
+  host says which; fix what git printed, then `make push` again. `git
+  status` doesn't show it: it says up to date once either host has the
+  commit.
+- **A rewritten branch** (squashed, amended) isn't pushed: `make push`
+  never forces. GitHub takes `git push --force` and GitLab, by default,
+  refuses it on a project's default branch, which leaves the two
+  different until GitLab's branch protection allows it.
+- **The kit's commit** must be on the kit's server first, or the push
+  stops: whoever cloned the package couldn't fetch its `kit/`.
+
+A repository without a `config.mk`, the kit itself for one, uses the
+script directly: `bin/tcz-push GITLAB_URL GITHUB_URL`, with `--create`
+before the addresses to create them. A package whose `kit/` is older
+than this uses a newer kit's: `make KIT=../tcz-kit push`.
 
 ### A new kit
 

@@ -45,6 +45,8 @@
 #                     Tiny Core's image; skipped without Docker)
 #   make compare-test make compare-bases and tcz-compare-builds (the
 #                     compile in an image skipped without Docker)
+#   make push-test    tcz-push and make push, with local repositories as
+#                     the hosts and stand-ins for glab and gh (offline)
 #   make publish-test tcz-glab-release, tcz-gh-release, the pointers a
 #                     release lists and make publish, with a throwaway
 #                     key, local projects and stand-ins for glab and gh
@@ -57,11 +59,11 @@
 # same file tcz.mk includes, exported.
 include lib/images.mk
 
-SCRIPTS = bin/* lib/common.sh guest/bootlocal.sh guest/run.sh guest/tcz-x.sh guest/tcz-keys.sh guest/tcz-peers.sh tests/scan-sse/run.sh tests/scan-deps/run.sh tests/get-deps/run.sh tests/example-archive/run.sh tests/crates/run.sh tests/fetch/run.sh tests/sources/run.sh tests/meta/run.sh tests/git/run.sh tests/docker-export/run.sh tests/wav/run.sh tests/xkeys/run.sh tests/video/run.sh tests/record/run.sh tests/record/count.sh tests/console/run.sh tests/console/console.sh tests/peers/run.sh tests/peers/peers.sh tests/xvesa/run.sh tests/xvesa/xvesa.sh tests/boot/run.sh tests/boot/cpu.sh tests/shared/run.sh tests/compare-bases/run.sh tests/publish/run.sh tests/symbols/run.sh tests/settings/run.sh
+SCRIPTS = bin/* lib/common.sh guest/bootlocal.sh guest/run.sh guest/tcz-x.sh guest/tcz-keys.sh guest/tcz-peers.sh tests/scan-sse/run.sh tests/scan-deps/run.sh tests/get-deps/run.sh tests/example-archive/run.sh tests/crates/run.sh tests/fetch/run.sh tests/sources/run.sh tests/meta/run.sh tests/git/run.sh tests/docker-export/run.sh tests/wav/run.sh tests/xkeys/run.sh tests/video/run.sh tests/record/run.sh tests/record/count.sh tests/console/run.sh tests/console/console.sh tests/peers/run.sh tests/peers/peers.sh tests/xvesa/run.sh tests/xvesa/xvesa.sh tests/boot/run.sh tests/boot/cpu.sh tests/shared/run.sh tests/compare-bases/run.sh tests/push/run.sh tests/publish/run.sh tests/symbols/run.sh tests/settings/run.sh
 
-.PHONY: check lint shared-test symbols-test settings-test scan-test report-test deps-test archive-test crates-test fetch-test git-test docker-export-test wav-test xkeys-test video-test sources-test meta-test example record-test console-test peers-test xvesa-test compare-test publish-test boot-test host-setup clean
+.PHONY: check lint shared-test symbols-test settings-test scan-test report-test deps-test archive-test crates-test fetch-test git-test docker-export-test wav-test xkeys-test video-test sources-test meta-test example record-test console-test peers-test xvesa-test compare-test push-test publish-test boot-test host-setup clean
 
-check: lint shared-test symbols-test settings-test scan-test report-test deps-test crates-test fetch-test git-test docker-export-test wav-test xkeys-test video-test sources-test meta-test example archive-test record-test console-test peers-test xvesa-test compare-test publish-test boot-test
+check: lint shared-test symbols-test settings-test scan-test report-test deps-test crates-test fetch-test git-test docker-export-test wav-test xkeys-test video-test sources-test meta-test example archive-test record-test console-test peers-test xvesa-test compare-test push-test publish-test boot-test
 
 # shellcheck, then the REUSE tool on the whole repository (the
 # example included), then the example's own lint.
@@ -149,6 +151,10 @@ xvesa-test: example
 # Docker on a package of one C program compiled twice.
 compare-test:
 	tests/compare-bases/run.sh
+
+# Pushing to both hosts (tcz-push, make push), with local ones.
+push-test:
+	tests/push/run.sh
 
 # Publishing (tcz-glab-release, make publish) with stand-ins for
 # GitLab, glab and the key, then on the example's release.

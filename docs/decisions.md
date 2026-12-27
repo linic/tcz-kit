@@ -63,6 +63,8 @@ Licences, shared files and publishing:
 33. [GPL-2.0-or-later, and every file says so](#33-gpl-20-or-later-and-every-file-says-so)
 34. [The files shared with core-kit are core-kit's](#34-the-files-shared-with-core-kit-are-core-kits)
 35. [Releases signed and published from the build machine](#35-releases-signed-and-published-from-the-build-machine)
+36. [Pointers in each release, and the same release on GitHub](#36-pointers-in-each-release-and-the-same-release-on-github)
+37. [One push for both hosts](#37-one-push-for-both-hosts)
 
 ## 1. A separate repository, used as a git submodule
 
@@ -1326,8 +1328,44 @@ every package writes the same pointer for the same file.
 
 The costs: changing `PROJECT_URL` or `GITHUB_URL` after `make release`
 means making the release again, since its pointers name the old
-address; every push goes to both hosts, since each release is checked
-against HEAD there; gh signed in on the publishing machine; a fix to
+address; every push goes to both hosts (section 37), since each
+release is checked against HEAD there; gh signed in on the publishing machine; a fix to
 the writer copied by hand from the mirror. Releases published before
 pointers existed have none; a mirror writes theirs from `SHA256SUMS`.
 
+## 37. One push for both hosts
+
+`make push` (`bin/tcz-push`) gives git's remote `origin` two push
+addresses, the package's GitLab project and its GitHub repository,
+pushes the current branch, then asks each host which commit it has.
+With `CREATE=yes` it first creates the projects that aren't there,
+public, with glab and gh.
+
+Why two push addresses on one remote: git does that by itself
+(`remote.origin.pushurl`, several times), so a plain `git push` keeps
+both hosts together with nothing of the kit's installed. A remote per
+host would need two pushes, and the forgotten one shows up later, when
+`make publish` refuses. The hosts' own mirroring (GitLab can push to
+GitHub after each commit) would keep a GitHub token on GitLab and push
+some time later, so `make publish` right after a push could find
+GitHub behind.
+
+Why ask each host afterwards: git keeps one `origin/main` for the two
+addresses and moves it when either host takes the push, so `git
+status` says "up to date" with the other one behind. The question to
+each host is the check `make publish` makes, asked before the release
+is built.
+
+Why creating takes `CREATE=yes`: a missing project and a typo in
+`config.mk` look the same, and creating the typo makes a public
+repository under a wrong name. Without it, a missing project stops the
+push with nothing changed. Public, since `make publish` and pointer
+mirrors read the projects without signing in.
+
+Why it never forces: a forced push throws away commits on both hosts
+at once, and by default GitLab refuses it on a default branch where
+GitHub doesn't.
+
+The costs: the two pushes come one after the other, so the hosts
+differ for a moment, or until the next run when one refuses; glab and
+gh on the machine that creates the projects; two sign-ins for git.

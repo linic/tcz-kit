@@ -68,8 +68,8 @@ docs/how-a-tcz-is-made.md and docs/decisions.md.
   and one extension alone) and released from scratch, and recorded
   once with another guest script, then on its console, on 3 and 2
   guests at once, xkeys on Xvesa (compiled in TC_IMAGE, and in
-  TC_IMAGE_CHECK when set), compare-bases and publishing) must pass before
-  committing. The xkeys and tcz-video tests skip, with a line, without
+  TC_IMAGE_CHECK when set), compare-bases, pushing to two hosts and
+  publishing) must pass before committing. The xkeys and tcz-video tests skip, with a line, without
   their tools: install them (gcc, libx11-dev, xvfb, ffmpeg) to run
   them; the Xvesa test and compare-bases' compile skip without Docker.
 - The sources archive (tcz-sources, decisions.md, 18) must stay
@@ -223,6 +223,13 @@ docs/how-a-tcz-is-made.md and docs/decisions.md.
 - tce-load -i on an extension already loaded prints "already
   installed!" and goes on (exit 0): guest/run.sh relies on it when a
   meta extension, loaded first, has brought the others.
+- `git remote -v` and `git remote get-url` print an address after
+  url.*.insteadOf has rewritten it: tcz-push reads origin's addresses
+  with `git config --get-all`, and tests/push depends on that.
+- `GIT_TERMINAL_PROMPT=0 git ls-remote https://...` isn't anonymous
+  when git has a credential helper (`gh auth setup-git` sets one): git
+  signs in by itself, and a private project looks public. `git -c
+  credential.helper=` takes the helpers out (tcz-push).
 - When working with git bundles, .gitmodules keeps the GitHub or GitLab
   URL, and README.md ("Without a server") says how to point a clone at
   a local kit.
