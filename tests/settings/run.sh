@@ -18,6 +18,7 @@
 #     empty with TC_REFERENCE empty.
 #   - POINTER_TARGET follows TCZ_CPU (tinycore for an i486,
 #     tinycore-CPU otherwise), and a package's own wins.
+#   - TEST_LOAD: yes by default, no taken, anything else stops make.
 #
 # "make check" runs it.
 #
@@ -70,6 +71,8 @@ show-reference:
 	@echo "[\$\$TCZ_REFERENCE]"
 show-target:
 	@echo "\$(POINTER_TARGET)"
+show-load:
+	@echo "\$(TEST_LOAD)"
 uses-old-mirror:
 	@echo "\$(TCZ_MIRROR)/foo.tcz"
 plain:
@@ -129,5 +132,12 @@ expect "TCZ_CPU = i586: POINTER_TARGET tinycore-i586" [ "$(cat "$work/target-i58
 run target-own 'TCZ_CPU = pentium2
 POINTER_TARGET = millicore32' show-target
 expect "a package's own POINTER_TARGET wins" [ "$(cat "$work/target-own.out")" = millicore32 ]
+run load-default '' show-load
+expect "TEST_LOAD's default: yes" [ "$(cat "$work/load-default.out")" = yes ]
+run load-no 'TEST_LOAD = no' show-load
+expect "TEST_LOAD = no is taken" [ "$(cat "$work/load-no.out")" = no ]
+run load-bad 'TEST_LOAD = later' plain
+expect "TEST_LOAD = later stops make" [ "$run_status" -ne 0 ]
+expect "saying it's yes or no" grep -q 'TEST_LOAD is yes or no, not "later"' "$work/load-bad.out"
 [ "$status" -eq 0 ] || die "some checks failed."
 say "all checks passed."

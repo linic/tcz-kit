@@ -310,6 +310,19 @@ TEST_SCRIPT_NAME = $(notdir $(TEST_SCRIPT))
 # them after the package's own, before the library check.
 TEST_DEPS ?=
 
+# Whether guest/run.sh loads the extensions before the test script:
+# yes, or no to leave loading to the script, which finds them in
+# /mnt/sda/extensions and their names in TCZ_EXTENSIONS and
+# TCZ_TEST_DEPS. For a test or a video of what a person sees while
+# loading (make qemu-video TEST_LOAD=no TEST_SCRIPT=test/video.sh,
+# with the script typing tce-load on the console): run.sh's own
+# loading goes to the serial log only. With no, run.sh's library check
+# is left out too, since nothing is loaded yet. docs/decisions.md, 29.
+TEST_LOAD ?= yes
+ifeq ($(filter yes no,$(TEST_LOAD)),)
+$(error TEST_LOAD is yes or no, not "$(TEST_LOAD)")
+endif
+
 # Extensions tested alone as well, each in a QEMU boot of its own
 # (qemu-test-alone, after qemu-test): on the disk, only that
 # extension, what its own .dep brings (the package's other extensions
@@ -583,8 +596,8 @@ qemu-disk: check tinycore deps-scan $(TEST_FILES)
 	cp $(TCZ_KIT)/guest/tcz-keys.sh $(QEMU_DISK)/tcz-keys.sh
 	cp $(TCZ_KIT)/guest/tcz-peers.sh $(QEMU_DISK)/tcz-peers.sh
 	cp $(TCZ_KIT)/lib/keys.tsv $(QEMU_DISK)/keys.tsv
-	printf 'TCZ_NAME="%s"\nTCZ_VERSION="%s"\nTCZ_EXTENSIONS="%s"\nTCZ_TEST_DEPS="%s"\nTCZ_ALONE=""\nTCZ_TEST_SCRIPT="%s"\n' \
-	  '$(NAME)' '$(VERSION)' '$(EXTENSIONS)' '$(TEST_DEPS_NAMES)' '$(TEST_SCRIPT_NAME)' > $(QEMU_DISK)/tcz-test.env
+	printf 'TCZ_NAME="%s"\nTCZ_VERSION="%s"\nTCZ_EXTENSIONS="%s"\nTCZ_TEST_DEPS="%s"\nTCZ_ALONE=""\nTCZ_TEST_SCRIPT="%s"\nTCZ_LOAD="%s"\n' \
+	  '$(NAME)' '$(VERSION)' '$(EXTENSIONS)' '$(TEST_DEPS_NAMES)' '$(TEST_SCRIPT_NAME)' '$(TEST_LOAD)' > $(QEMU_DISK)/tcz-test.env
 
 qemu-test: qemu-disk ## Boot Tiny Core in QEMU, load the extensions, run test/run.sh (TEST_SCRIPT)
 	TCZ_QEMU_AUDIO_WAV='$(if $(QEMU_AUDIO),$(QEMU_AUDIO_WAV))' \
@@ -617,8 +630,8 @@ define boot-alone
 	  cp $(TEST_SCRIPT) $$dir/disk/test/$(TEST_SCRIPT_NAME) && \
 	  cp $(TCZ_KIT)/guest/run.sh $(TCZ_KIT)/guest/tcz-x.sh $(TCZ_KIT)/guest/tcz-keys.sh \
 	    $(TCZ_KIT)/guest/tcz-peers.sh $(TCZ_KIT)/lib/keys.tsv $$dir/disk/ && \
-	  printf 'TCZ_NAME="%s"\nTCZ_VERSION="%s"\nTCZ_EXTENSIONS="%s"\nTCZ_TEST_DEPS="%s"\nTCZ_ALONE="%s"\nTCZ_TEST_SCRIPT="%s"\n' \
-	    '$(NAME)' '$(VERSION)' "$$ext" '$(TEST_DEPS_NAMES)' "$$ext" '$(TEST_SCRIPT_NAME)' > $$dir/disk/tcz-test.env && \
+	  printf 'TCZ_NAME="%s"\nTCZ_VERSION="%s"\nTCZ_EXTENSIONS="%s"\nTCZ_TEST_DEPS="%s"\nTCZ_ALONE="%s"\nTCZ_TEST_SCRIPT="%s"\nTCZ_LOAD="%s"\n' \
+	    '$(NAME)' '$(VERSION)' "$$ext" '$(TEST_DEPS_NAMES)' "$$ext" '$(TEST_SCRIPT_NAME)' '$(TEST_LOAD)' > $$dir/disk/tcz-test.env && \
 	  TCZ_QEMU_AUDIO_WAV='$(if $(QEMU_AUDIO),'"$$dir"'/audio.wav)' \
 	  $(TCZ_KIT)/bin/tcz-qemu test $(TC_CACHE)/vmlinuz $(TC_CACHE)/core.gz \
 	    $(QEMU_CPU) $(QEMU_RAM) $$dir/disk $(QEMU_NETWORK) $(QEMU_TIMEOUT) \

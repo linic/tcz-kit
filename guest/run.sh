@@ -12,7 +12,8 @@
 #                            tested alone, qemu-test-alone; empty in
 #                            the main test), TCZ_TEST_SCRIPT (the
 #                            script to run in test/: run.sh, or
-#                            TEST_SCRIPT's name)
+#                            TEST_SCRIPT's name), TCZ_LOAD (TEST_LOAD:
+#                            no leaves the loading to the script)
 #   /mnt/sda/extensions/     the package's .tcz files and every
 #                            dependency, each with its .dep file,
 #                            and the test's own (TEST_DEPS)
@@ -37,9 +38,11 @@
 #    finds the dependencies through the .dep files, in the same
 #    directory, and runs each startup script. Then loads the
 #    extensions only the test needs (TCZ_TEST_DEPS), the same way.
+#    With TCZ_LOAD=no (make's TEST_LOAD=no), loads nothing: the
+#    script does, in sight.
 # 3. Checks that the ELF files of every loaded extension find the
 #    shared libraries they need (fails for the package's own
-#    extensions, warns for its dependencies).
+#    extensions, warns for its dependencies). Not with TCZ_LOAD=no.
 # 3b. On one of several guests (make qemu-test-peers, tcz_peer=N on
 #    the kernel's command line): says its addresses, adds IPv6's
 #    fd50::N if the ipv6 module loads, waits for every guest to get
@@ -61,6 +64,7 @@ cd /mnt/sda || exit 1
 TCZ_TEST_DEPS=${TCZ_TEST_DEPS:-}
 TCZ_ALONE=${TCZ_ALONE:-}
 TCZ_TEST_SCRIPT=${TCZ_TEST_SCRIPT:-run.sh}
+TCZ_LOAD=${TCZ_LOAD:-yes}
 TCZ_ARTIFACTS=/mnt/sda/artifacts
 # One of several guests (tcz-qemu-peers): its number and how many, from
 # the kernel's command line; empty otherwise.
@@ -68,7 +72,7 @@ TCZ_PEER=$(sed -n 's/.*tcz_peer=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
 TCZ_PEERS=$(sed -n 's/.*tcz_peers=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
 # Where xkeys finds X's names for QEMU's (lib/keys.tsv).
 TCZ_KEYS_TABLE=/mnt/sda/keys.tsv
-export TCZ_NAME TCZ_VERSION TCZ_EXTENSIONS TCZ_TEST_DEPS TCZ_ALONE TCZ_TEST_SCRIPT TCZ_ARTIFACTS \
+export TCZ_NAME TCZ_VERSION TCZ_EXTENSIONS TCZ_TEST_DEPS TCZ_ALONE TCZ_TEST_SCRIPT TCZ_LOAD TCZ_ARTIFACTS \
   TCZ_PEER TCZ_PEERS TCZ_KEYS_TABLE
 
 echo "== machine"
@@ -89,8 +93,21 @@ free -m
 if [ -n "$TCZ_ALONE" ]; then
   echo "== $TCZ_ALONE alone: only what its .dep brings is on this disk"
 fi
-echo "== tce-load -i $TCZ_EXTENSIONS"
-for ext in $TCZ_EXTENSIONS; do
+# What step 2 loads: everything, or with TEST_LOAD=no nothing.
+# The script then loads them itself, where a person can see it (typed
+# on the console with tcz-keys.sh, say); they stay in
+# /mnt/sda/extensions, and their names in TCZ_EXTENSIONS and
+# TCZ_TEST_DEPS. The library check (3) is left out: it reads what's
+# loaded, and nothing is yet.
+load=$TCZ_EXTENSIONS
+load_test_deps=$TCZ_TEST_DEPS
+if [ "$TCZ_LOAD" = no ]; then
+  echo "== nothing loaded (TEST_LOAD=no): $TCZ_EXTENSIONS${TCZ_TEST_DEPS:+ $TCZ_TEST_DEPS} are in /mnt/sda/extensions for the test"
+  load=""
+  load_test_deps=""
+fi
+[ -n "$load" ] && echo "== tce-load -i $load"
+for ext in $load; do
   if ! tce-load -i "/mnt/sda/extensions/$ext.tcz"; then
     echo "FAILED: tce-load -i $ext.tcz"
     exit 1
@@ -101,9 +118,9 @@ free -m
 # What the test needs besides the package (tcz.mk's TEST_DEPS), loaded
 # after it, so the package's own .dep files are what loaded its
 # dependencies above.
-if [ -n "$TCZ_TEST_DEPS" ]; then
-  echo "== tce-load -i $TCZ_TEST_DEPS (TEST_DEPS, for the test)"
-  for ext in $TCZ_TEST_DEPS; do
+if [ -n "$load_test_deps" ]; then
+  echo "== tce-load -i $load_test_deps (TEST_DEPS, for the test)"
+  for ext in $load_test_deps; do
     if ! tce-load -i "/mnt/sda/extensions/$ext.tcz"; then
       echo "FAILED: tce-load -i $ext.tcz"
       exit 1
@@ -123,40 +140,48 @@ fi
 #     the package's own test, which runs it, fails too. For official
 #     extensions, deps-scan has already said which extension has the
 #     library, and written a draft for Tiny Core (tcz-scan-deps).
-echo "== shared libraries of the loaded extensions"
-# Only programs and libraries: files with the owner's execute bit
-# (tcz-normalize gives every executable 755) or named like a shared
-# library. Reading every file's first bytes costs a few processes per
-# file, which on an emulated 486 is minutes per thousand files: an
-# extension of HTML documentation (rust-tcz's rust-doc, 68,000 files)
-# would take the test past its timeout. An ELF file with neither is
-# one no program loads (an object file, a kernel module).
-find /tmp/tcloop -type f \( -perm -100 -o -name '*.so' -o -name '*.so.*' \) > /tmp/tcz-files
-missing=""
-warnings=""
-elf_files=0
-while read -r file; do
-  [ "$(od -A n -t x1 -N 4 "$file" 2> /dev/null | tr -d ' \n')" = 7f454c46 ] || continue
-  elf_files=$((elf_files + 1))
-  path=${file#/tmp/tcloop/}
-  extension=${path%%/*}
-  for library in $(ldd "$file" 2> /dev/null | awk '/=> not found/ { print $1 }'); do
-    line="
-  $extension: /${path#*/} needs $library"
-    case " $TCZ_EXTENSIONS " in
-      *" $extension "*) missing="$missing$line" ;;
-      *) warnings="$warnings$line" ;;
-    esac
-  done
-done < /tmp/tcz-files
-if [ -n "$warnings" ]; then
-  echo "warning: libraries missing in dependencies (their packaging; drafts for Tiny Core about official ones: build/deps-scan/report/):$warnings"
+check_libraries()
+{
+  echo "== shared libraries of the loaded extensions"
+  # Only programs and libraries: files with the owner's execute bit
+  # (tcz-normalize gives every executable 755) or named like a shared
+  # library. Reading every file's first bytes costs a few processes per
+  # file, which on an emulated 486 is minutes per thousand files: an
+  # extension of HTML documentation (rust-tcz's rust-doc, 68,000 files)
+  # would take the test past its timeout. An ELF file with neither is
+  # one no program loads (an object file, a kernel module).
+  find /tmp/tcloop -type f \( -perm -100 -o -name '*.so' -o -name '*.so.*' \) > /tmp/tcz-files
+  missing=""
+  warnings=""
+  elf_files=0
+  while read -r file; do
+    [ "$(od -A n -t x1 -N 4 "$file" 2> /dev/null | tr -d ' \n')" = 7f454c46 ] || continue
+    elf_files=$((elf_files + 1))
+    path=${file#/tmp/tcloop/}
+    extension=${path%%/*}
+    for library in $(ldd "$file" 2> /dev/null | awk '/=> not found/ { print $1 }'); do
+      line="
+    $extension: /${path#*/} needs $library"
+      case " $TCZ_EXTENSIONS " in
+        *" $extension "*) missing="$missing$line" ;;
+        *) warnings="$warnings$line" ;;
+      esac
+    done
+  done < /tmp/tcz-files
+  if [ -n "$warnings" ]; then
+    echo "warning: libraries missing in dependencies (their packaging; drafts for Tiny Core about official ones: build/deps-scan/report/):$warnings"
+  fi
+  if [ -n "$missing" ]; then
+    echo "FAILED: libraries missing in this package's extensions (add what provides them to the .dep):$missing"
+    exit 1
+  fi
+  echo "ok: $elf_files ELF files in $(find /tmp/tcloop -mindepth 1 -maxdepth 1 | wc -l) loaded extensions checked"
+}
+if [ "$TCZ_LOAD" = no ]; then
+  echo "== shared libraries: not checked, nothing is loaded yet (TEST_LOAD=no)"
+else
+  check_libraries
 fi
-if [ -n "$missing" ]; then
-  echo "FAILED: libraries missing in this package's extensions (add what provides them to the .dep):$missing"
-  exit 1
-fi
-echo "ok: $elf_files ELF files in $(find /tmp/tcloop -mindepth 1 -maxdepth 1 | wc -l) loaded extensions checked"
 
 if [ -n "$TCZ_PEER" ]; then
   echo "== network: guest $TCZ_PEER of $TCZ_PEERS"

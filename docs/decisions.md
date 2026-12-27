@@ -1039,6 +1039,15 @@ files, so the guest needs a way out other than text.
   default, so a demo or a slower walk runs without editing `run.sh`
   (`make qemu-video TEST_SCRIPT=test/tour.sh`). A setting, not an
   argument to a new target: every target that boots takes it alike.
+- **`TEST_LOAD=no`**: `run.sh` loads nothing, and the script loads the
+  extensions from `/mnt/sda/extensions/`. `run.sh` writes to the
+  serial log, so its tce-load lines never reach the screen, and a
+  recording of what a person sees (the boot, then tce-load typed at
+  tty1's prompt with `tcz-keys.sh`, then the program) needs the
+  script to do the loading. A setting, like `TEST_SCRIPT`, so every
+  boot takes it; the disk and the names in `tcz-test.env` stay the
+  same. The library check is left out with it: it reads what's
+  loaded, and nothing is yet.
 
 The guest's output goes straight to `output.txt`, copied to the
 console by `tail -f`, not through a pipe, which a background program

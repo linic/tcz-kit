@@ -16,7 +16,10 @@
 #     two sections, about 3 s apart (2 to 5: busybox's tail -f, which
 #     copies the test's output to the serial console, reads once a
 #     second);
-#   - with ffmpeg, build/qemu-video.mp4 has those chapters.
+#   - with ffmpeg, build/qemu-video.mp4 has those chapters;
+#   - with TEST_LOAD=no and TEST_SCRIPT=tests/record/load.sh, the
+#     guest loads nothing before the script, which loads the
+#     example's extensions itself and runs its program.
 #
 # Needs what the example needs (QEMU, the mirror for Tiny Core); after
 # "make example", the build is up to date. "make check" runs it.
@@ -100,5 +103,26 @@ if command -v ffprobe > /dev/null 2>&1; then
 else
   say "no ffprobe: the video itself isn't checked."
 fi
+
+log2=$(mktemp)
+if make -C "$example" --no-print-directory qemu-test TEST_LOAD=no TEST_SCRIPT="$here/load.sh" \
+  > "$log2" 2>&1; then
+  result "make qemu-test TEST_LOAD=no TEST_SCRIPT=tests/record/load.sh passes" 0
+else
+  result "make qemu-test TEST_LOAD=no TEST_SCRIPT=tests/record/load.sh passes" 1
+  tail -n 30 "$log2"
+fi
+# What the guest printed is in the serial log (without the console's
+# carriage returns).
+serial=$(tr -d '\r' < "$example/build/qemu-serial.log")
+if printf '%s\n' "$serial" | grep -q '^== nothing loaded (TEST_LOAD=no)' \
+  && printf '%s\n' "$serial" | grep -qx 'load.sh: nothing loaded (TCZ_LOAD=no)' \
+  && ! printf '%s\n' "$serial" | grep -q '^== shared libraries of the loaded extensions' \
+  && printf '%s\n' "$serial" | grep -qx 'load.sh: done'; then
+  result "with TEST_LOAD=no, the script found nothing loaded and loaded the example itself" 0
+else
+  result "with TEST_LOAD=no, the script found nothing loaded and loaded the example itself" 1
+fi
+rm -f "$log2"
 
 exit "$status"

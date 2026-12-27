@@ -232,6 +232,7 @@ Set them in the package's `config.mk`, or on the command line
 | `QEMU_RECORD_FPS` | `8` | pictures a second, with `QEMU_RECORD` |
 | `QEMU_RECORD_START` | none | a text of the serial log to wait for before recording, such as `== test/` (no boot messages) |
 | `TEST_DEPS` | none | extensions only the test needs (an X server, a tool to drive the program), loaded after the package's |
+| `TEST_LOAD` | `yes` | `no`: the guest loads nothing before `TEST_SCRIPT`, which loads the extensions from `/mnt/sda/extensions` itself, as a person would (a video of the loading); the library check is left out |
 | `TEST_FILES` | none | files the build makes for the test (a program compiled for it, such as the kit's `xkeys`), copied next to `test/run.sh` |
 | `SOURCE_FILES` | none | the downloads the sources archive holds, at their paths (`cache/foo-1.2.3.tar.gz`, `cache/crates-1.2.3`) |
 | `LOCAL_DEP_DIRS` | none | directories with extensions that aren't on the mirror, such as another package's `release/<version>/`, searched first |

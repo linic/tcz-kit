@@ -34,7 +34,8 @@ by hand), read qemu-test (a separate repo)
    tcz-x.sh        the kit's guest/tcz-x.sh: functions for a GUI test
    tcz-keys.sh     the kit's guest/tcz-keys.sh: keys typed from outside,
                    pictures of the screen (the console, below)
-   tcz-test.env    TCZ_NAME, TCZ_VERSION, TCZ_EXTENSIONS, TCZ_TEST_DEPS
+   tcz-test.env    TCZ_NAME, TCZ_VERSION, TCZ_EXTENSIONS, TCZ_TEST_DEPS,
+                   TCZ_LOAD
    extensions/     the package's .tcz and every dependency, with .dep files
    test/           the package's test directory
    ```
@@ -59,6 +60,8 @@ by hand), read qemu-test (a separate repo)
      dependencies;
    - checks with `ldd` that every ELF file of every loaded extension
      finds its shared libraries;
+   - with `TEST_LOAD=no`, does none of the three: the script loads the
+     extensions itself, from `/mnt/sda/extensions/`;
    - runs the package's `test/run.sh`, with `TCZ_ARTIFACTS` set to
      `/mnt/sda/artifacts`.
 
