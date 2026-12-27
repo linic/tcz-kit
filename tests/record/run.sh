@@ -16,10 +16,12 @@
 #     two sections, about 3 s apart (2 to 5: busybox's tail -f, which
 #     copies the test's output to the serial console, reads once a
 #     second);
-#   - with ffmpeg, build/qemu-video.mp4 has those chapters;
+#   - with ffmpeg, build/qemu-video.mp4 has those chapters, up to the
+#     section QEMU_VIDEO_END names (two), which chapters.txt still has;
 #   - with TEST_LOAD=no and TEST_SCRIPT=tests/record/load.sh, the
 #     guest loads nothing before the script, which loads the
-#     example's extensions itself and runs its program.
+#     example's extensions itself and runs its program;
+#   - recorded from the boot, that one's first chapter is "boot".
 #
 # Needs what the example needs (QEMU, the mirror for Tiny Core); after
 # "make example", the build is up to date. "make check" runs it.
@@ -51,7 +53,7 @@ result()
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 if make -C "$example" --no-print-directory qemu-video TEST_SCRIPT="$here/count.sh" \
-  QEMU_RECORD_START="== test/" > "$log" 2>&1; then
+  QEMU_RECORD_START="== test/" QEMU_VIDEO_END="== two" > "$log" 2>&1; then
   result "make qemu-video TEST_SCRIPT=tests/record/count.sh passes" 0
 else
   result "make qemu-video TEST_SCRIPT=tests/record/count.sh passes" 1
@@ -95,21 +97,21 @@ fi
 
 if command -v ffprobe > /dev/null 2>&1; then
   titles=$(ffprobe -v error -show_entries chapter_tags=title -of csv=p=0 "$example/build/qemu-video.mp4" 2> /dev/null | tr '\n' ' ')
-  if [ "$titles" = "test/count.sh one two " ]; then
-    result "qemu-video.mp4 has those chapters" 0
+  if [ "$titles" = "test/count.sh one " ]; then
+    result "qemu-video.mp4 has those chapters, up to QEMU_VIDEO_END's" 0
   else
-    result "qemu-video.mp4 has those chapters (got '$titles')" 1
+    result "qemu-video.mp4 has those chapters, up to QEMU_VIDEO_END's (got '$titles')" 1
   fi
 else
   say "no ffprobe: the video itself isn't checked."
 fi
 
 log2=$(mktemp)
-if make -C "$example" --no-print-directory qemu-test TEST_LOAD=no TEST_SCRIPT="$here/load.sh" \
+if make -C "$example" --no-print-directory qemu-video TEST_LOAD=no TEST_SCRIPT="$here/load.sh" \
   > "$log2" 2>&1; then
-  result "make qemu-test TEST_LOAD=no TEST_SCRIPT=tests/record/load.sh passes" 0
+  result "make qemu-video TEST_LOAD=no TEST_SCRIPT=tests/record/load.sh passes" 0
 else
-  result "make qemu-test TEST_LOAD=no TEST_SCRIPT=tests/record/load.sh passes" 1
+  result "make qemu-video TEST_LOAD=no TEST_SCRIPT=tests/record/load.sh passes" 1
   tail -n 30 "$log2"
 fi
 # What the guest printed is in the serial log (without the console's
@@ -124,5 +126,14 @@ else
   result "with TEST_LOAD=no, the script found nothing loaded and loaded the example itself" 1
 fi
 rm -f "$log2"
+# That one was recorded from the boot: the part before run.sh's first
+# line has a chapter of its own, not that line's ("machine").
+if command -v ffprobe > /dev/null 2>&1; then
+  titles=$(ffprobe -v error -show_entries chapter_tags=title -of csv=p=0 "$example/build/qemu-video.mp4" 2> /dev/null | tr '\n' ' ')
+  case $titles in
+    "boot "*) result "recorded from the boot, its first chapter is \"boot\" (then: ${titles#boot })" 0 ;;
+    *) result "recorded from the boot, its first chapter is \"boot\" (got '$titles')" 1 ;;
+  esac
+fi
 
 exit "$status"

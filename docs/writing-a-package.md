@@ -1191,7 +1191,8 @@ in `TEST_DEPS`. The script reads `TCZ_PEER` to know which machine it
 is, names the others with `tcz_peer_ipv4 N` and keeps in step with
 `tcz_peers_wait NAME`, from `/mnt/sda/tcz-peers.sh`.
 testing-in-qemu.md, "Several machines", has an example and the
-guidelines; 1991-tcz's test/peers.sh is a real one.
+guidelines; 1991-tcz's test/peers.sh is a real one. `make
+qemu-video-peers` makes one video of their screens, side by side.
 
 **A startup script.** Stage it as `usr/local/tce.installed/<extension>`;
 the kit gives it the owner and mode Tiny Core wants. It runs as root,

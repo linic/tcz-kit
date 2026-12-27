@@ -42,6 +42,10 @@ for family in $families; do
 done
 tcz_peers_wait listening || exit 1
 
+# Two sections, for the recording's chapters (tests/peers/run.sh); the
+# serial log gets them within a second.
+sleep 2
+echo "== sending"
 for family in $families; do
   other=1
   while [ "$other" -le "$TCZ_PEERS" ]; do
@@ -58,7 +62,8 @@ for family in $families; do
   done
 done
 tcz_peers_wait sent || exit 1
-sleep 1
+sleep 2
+echo "== heard"
 
 for family in $families; do
   other=1

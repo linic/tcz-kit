@@ -36,11 +36,12 @@
 #   make meta-test    only the meta extension test (offline)
 #   make archive-test the example, then the example from its archive
 #   make record-test  the example recorded (qemu-video), with another
-#                     guest script (TEST_SCRIPT)
+#                     guest script (TEST_SCRIPT), then from the boot
 #   make console-test the example booted with vga=788, a command
 #                     typed on its console (QEMU_BOOTCODES, tcz-keys.sh)
 #   make peers-test   the example on 3 guests, then 2, on one virtual
-#                     network (qemu-test-peers, IPv4 and IPv6)
+#                     network (qemu-test-peers, IPv4 and IPv6), the 2
+#                     recorded side by side (qemu-video-peers)
 #   make xvesa-test   xkeys on Xvesa in QEMU (Docker compiles it in
 #                     Tiny Core's image; skipped without Docker)
 #   make compare-test make compare-bases and tcz-compare-builds (the

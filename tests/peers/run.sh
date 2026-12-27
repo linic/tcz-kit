@@ -12,7 +12,8 @@
 #   - 3 guests with ipv6-netfilter-KERNEL in TEST_DEPS: guest/run.sh
 #     gives each 10.0.50.N and fd50::N, each pings the others at both,
 #     and the datagrams go over IPv4 and IPv6;
-#   - 2 guests without it: IPv4 only, and the test says so.
+#   - 2 guests without it, recorded (make qemu-video-peers): IPv4
+#     only, and the test says so; one video has both screens.
 #
 # Checks that every guest passed, each one's output is in
 # build/qemu-peers/peer-N/, and each heard every other one.
@@ -98,12 +99,12 @@ done
 check "each of 3 guests heard the 2 others over IPv4" heard 3 4
 check "and over IPv6 (fd50::N)" heard 3 6
 
-# 2 guests, no IPv6 module: IPv4 only.
-if make -C "$example" --no-print-directory qemu-test-peers QEMU_PEERS=2 \
-  PEERS_TEST_SCRIPT="$here/peers.sh" > "$log" 2>&1; then
-  result "make qemu-test-peers QEMU_PEERS=2 without IPv6 passes" 0
+# 2 guests, no IPv6 module: IPv4 only. Recorded, up to the last section.
+if make -C "$example" --no-print-directory qemu-video-peers QEMU_PEERS=2 \
+  PEERS_TEST_SCRIPT="$here/peers.sh" QEMU_RECORD_START="== test/" QEMU_VIDEO_END="== heard" > "$log" 2>&1; then
+  result "make qemu-video-peers QEMU_PEERS=2 without IPv6 passes" 0
 else
-  result "make qemu-test-peers QEMU_PEERS=2 without IPv6 passes" 1
+  result "make qemu-video-peers QEMU_PEERS=2 without IPv6 passes" 1
   tail -n 40 "$log"
 fi
 check "the 2 guests heard each other over IPv4" heard 2 4
@@ -111,6 +112,16 @@ if grep -q '^IPv4 only' "$out/peer-1/output.txt" 2> /dev/null && [ ! -d "$out/pe
   result "and said IPv4 only; no third guest's directory left over" 0
 else
   result "and said IPv4 only; no third guest's directory left over" 1
+fi
+if command -v ffprobe > /dev/null 2>&1; then
+  video=$example/build/qemu-peers-video.mp4
+  # Two text consoles, 720x400, each with 4 black pixels around it.
+  size=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$video" 2> /dev/null || true)
+  check "one video has both screens side by side, 1456x408 (got '$size')" [ "$size" = "1456,408" ]
+  titles=$(ffprobe -v error -show_entries chapter_tags=title -of csv=p=0 "$video" 2> /dev/null | tr '\n' ' ')
+  check "with the first guest's chapters, up to QEMU_VIDEO_END's (got '$titles')" [ "$titles" = "test/peers.sh sending " ]
+else
+  say "no ffprobe: the video isn't checked."
 fi
 
 exit "$status"

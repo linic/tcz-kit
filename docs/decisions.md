@@ -1035,6 +1035,18 @@ files, so the guest needs a way out other than text.
   size when X starts), the `== ` lines as chapters. The pictures come
   from the monitor, so they need nothing in the guest, and the times
   from the one place that has both the monitor and the serial log.
+- **`QEMU_VIDEO_END` and `QEMU_VIDEO_CROP`**: what the video shows of
+  the recording, chosen when it's made (`tcz-video --end`, `--crop`),
+  not when it's recorded. The frames after the end are the ones to look
+  at when the last checks fail, and another end or another size is
+  tried in seconds, without a boot. It also leaves `tcz-qemu`, shared
+  with core-kit (section 34), as it is.
+- **A recording of the boot opens with a chapter named `boot`**, which
+  takes in the sections of less than 1.5 s that follow it. `run.sh`'s
+  first lines reach the serial log through `tail -f`, which reads once a
+  second: all together, or in two lots. Without this, two packages
+  recorded the same way had different first chapters (`machine`, or the
+  script's own), and which one was luck.
 - **`TEST_SCRIPT`**: the script the guest runs, `test/run.sh` by
   default, so a demo or a slower walk runs without editing `run.sh`
   (`make qemu-video TEST_SCRIPT=test/tour.sh`). A setting, not an
@@ -1153,7 +1165,18 @@ that talks to another machine is tested through a network card, not
 
 With `PEERS_TEST_SCRIPT` set, `make test` and the release run it too.
 
-The costs: IPv6 needs `ipv6-netfilter-KERNEL.tcz` in `TEST_DEPS`
+`make qemu-video-peers` records them and makes one video, the screens
+side by side. The recordings begin up to a second apart, each when its
+own serial log shows `QEMU_RECORD_START`, so putting them side by side
+from their beginnings can show a move arriving before it was made.
+`tcz-video` puts them on one clock by the dates of their first frames'
+files: the same host wrote them all, the moment QEMU took the picture.
+The dates are already there, where a file with the time of each
+recording's beginning would be one more thing for `tcz-qemu` to write
+and for core-kit to share.
+
+The costs: frames copied without their dates lose the common clock, and
+nothing can tell, unless the recordings no longer overlap; IPv6 needs `ipv6-netfilter-KERNEL.tcz` in `TEST_DEPS`
 (without it, IPv4 only); each guest is a full boot, in RAM and time.
 
 ## 32. Sound in the test, and kernel module extensions

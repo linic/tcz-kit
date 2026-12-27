@@ -144,6 +144,7 @@ Each step runs the ones before it, so `make` alone does everything.
 | `make deps-scan` | warn about what official dependencies (`TEST_DEPS` included) lack: instructions an i486 lacks, libraries, extensions; a draft for Tiny Core for each | `tcz-get-deps`, `tcz-scan-deps` |
 | `make qemu-test` | Tiny Core in QEMU: load, check libraries, run `test/run.sh` (or `TEST_SCRIPT`); what it leaves in `$TCZ_ARTIFACTS` (screenshots, logs) comes back to `build/qemu-artifacts/` | `tcz-get-tinycore`, `tcz-get-deps`, `tcz-qemu` |
 | `make qemu-video` | `qemu-test`, recorded: the emulated screen 8 times a second in `build/qemu-frames/`, then `build/qemu-video.mp4` with the test's sections as chapters (if the machine has ffmpeg) | `tcz-qemu`, `tcz-video` |
+| `make qemu-video-peers` | `qemu-test-peers`, recorded: each guest's screen in `build/qemu-peers-frames/peer-N/`, then `build/qemu-peers-video.mp4`, all of them side by side and in step | `tcz-qemu-peers`, `tcz-video` |
 | `make test` | both boots: `qemu-test`, then `qemu-test-alone` (`QEMU_EXTRA` adds options to QEMU, `-icount shift=2` for one; `QEMU_BOOTCODES` adds boot codes, `vga=788` for a framebuffer, and `guest/tcz-keys.sh` types on the console) | `tcz-qemu` |
 | `make qemu-test-peers` | `PEERS_TEST_SCRIPT` on several guests (`QEMU_PEERS`, 2) on one emulated Ethernet, 10.0.50.N and fd50::N; each guest's results in `build/qemu-peers/peer-N/`; `make test` and `release` run it when config.mk sets the script | `tcz-qemu-peers`, `tcz-qemu` |
 | `make qemu-test-alone` | one more boot for each of `TEST_ALONE`: that extension and what its `.dep` brings, nothing else of the package's; results in `build/qemu-alone/<extension>/` | `tcz-get-deps`, `tcz-qemu` |
@@ -181,7 +182,7 @@ run under busybox, so they work inside Tiny Core too, and so do
 | `bin/tcz-scan-deps` | check official extensions: instructions the CPU lacks (`tcz-scan-sse --stripped`), dependencies the mirror doesn't have, libraries their tree doesn't bring, `.pc` requirements (the mirror's `dep.db` and `provides.db`, and `core.gz`); a warning, and a draft for Tiny Core for each extension with findings. Your other packages' (`--own-dir`): instructions only, as a note, with the kit that built them |
 | `bin/tcz-sources` | the sources archive: tracked files, the kit, the downloads listed, reproducible; with `--local`, the md5s of your other packages' extensions the build looks for (`LOCAL_DEP_DIRS`) |
 | `bin/tcz-wav-check` | say whether a WAV holds sound (length, how much isn't silent, peak): the guest's sound with `QEMU_AUDIO = wav` |
-| `bin/tcz-video` | an MP4 of a recorded QEMU test (`QEMU_RECORD`): each frame for as long as it was on the screen, the serial log's `== ` sections as chapters (ffmpeg) |
+| `bin/tcz-video` | an MP4 of a recorded QEMU test (`QEMU_RECORD`): each frame for as long as it was on the screen, the serial log's `== ` sections as chapters (ffmpeg); `--end` stops at a section, `--crop` keeps a window; several guests' recordings side by side, on one clock |
 | `bin/tcz-docker-export` | build a Dockerfile's `export` stage into a directory: compiling inside a Tiny Core image (`TC_IMAGE`) |
 | `bin/tcz-symbols` | check each unstripped copy against the program that ships (its code), and pack them, the same bytes from the same build |
 | `bin/tcz-compare-builds` | compare two builds' `.tcz` files, then the staged trees of those that differ, file by file (`make compare-bases`) |
@@ -231,6 +232,8 @@ Set them in the package's `config.mk`, or on the command line
 | `QEMU_RECORD` | none | a directory: the emulated screen recorded into it while the test runs (`make qemu-video` sets it) |
 | `QEMU_RECORD_FPS` | `8` | pictures a second, with `QEMU_RECORD` |
 | `QEMU_RECORD_START` | none | a text of the serial log to wait for before recording, such as `== test/` (no boot messages) |
+| `QEMU_VIDEO_END` | none | a text of the section the video stops at, such as `== the end`, printed before the test's last checks; the frames after it are kept |
+| `QEMU_VIDEO_CROP` | none | the part of the screen the video shows: `WIDTHxHEIGHT` from the middle, or `WIDTHxHEIGHT+X+Y` |
 | `TEST_DEPS` | none | extensions only the test needs (an X server, a tool to drive the program), loaded after the package's |
 | `TEST_LOAD` | `yes` | `no`: the guest loads nothing before `TEST_SCRIPT`, which loads the extensions from `/mnt/sda/extensions` itself, as a person would (a video of the loading); the library check is left out |
 | `TEST_FILES` | none | files the build makes for the test (a program compiled for it, such as the kit's `xkeys`), copied next to `test/run.sh` |
@@ -329,7 +332,7 @@ tests/sources/         tcz-sources: the archive, byte for byte, from git and unp
 tests/docker-export/   tcz-docker-export on links (needs Docker without sudo)
 tests/wav/             tcz-wav-check on WAV files made by the test
 tests/xkeys/           xkeys on Xvfb: keys, text, clicks, a drag, as a window gets them
-tests/video/           tcz-video on frames made by the test: size, length, chapters
+tests/video/           tcz-video on frames made by the test: size, length, chapters, end, crop, three machines in step
 tests/record/          the example recorded in QEMU, with another guest script
 tests/console/         the example with a framebuffer: keys typed at tty1, a key QEMU refuses
 tests/peers/           the example on 3 guests, then 2: UDP between them over IPv4 and IPv6
@@ -363,7 +366,7 @@ make check 2>&1 | tee ../check.log
 grep -c '^ok' ../check.log; grep -n 'FAIL\|Error' ../check.log | head
 ```
 
-The last time, 550 ok lines printed with no failure nor errors.
+The last time, 578 ok lines printed with no failure nor errors.
 
 ## Shared with core-kit
 

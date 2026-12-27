@@ -182,9 +182,14 @@ docs/how-a-tcz-is-made.md and docs/decisions.md.
 - tcz-qemu's chapters.txt awk reads frames.raw then the serial log
   with FNR == NR: with no frame, it would take the serial log for the
   frames. It doesn't run then.
-- ffmpeg 6.1's concat demuxer honours the last entry's duration: the
-  old advice to name the last file twice made the video a second too
-  long (tests/video checks the length).
+- ffmpeg 6.1 doesn't follow the last entry's duration in a concat
+  list: at a constant rate it repeats the last picture by the median of
+  the three gaps before it. tcz-video holds it with tpad and cuts with
+  -t (tests/video checks the length, with uneven times).
+- Recordings of several guests don't start together (each waits for its
+  own serial log, up to a second late): tcz-video puts them on one
+  clock by the date of each first frame's file. Don't touch or copy
+  frames without their dates (cp -a) before it has run.
 - xkeys parses an argument's modifiers before its :HOLD (or a mouse
   action's :X,Y); text:TEXT is taken before both, since a text may
   hold + and :.

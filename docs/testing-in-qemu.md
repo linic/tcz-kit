@@ -414,8 +414,9 @@ make qemu-test-peers PEERS_TEST_SCRIPT=test/peers.sh QEMU_PEERS=3
   sleeps: the guests boot at different speeds.
 - **What comes back.** `build/qemu-peers/peer-N/`, a directory per
   guest: `output.txt` (also printed at the end, guest by guest),
-  `serial.log`, `artifacts/` (its `$TCZ_ARTIFACTS`). With
-  `QEMU_RECORD=DIR`, each guest's frames in `DIR/peer-N/`.
+  `serial.log`, `artifacts/` (its `$TCZ_ARTIFACTS`). `make
+  qemu-video-peers` also makes one video of all their screens ("A video
+  of several machines", below).
 - **The cost.** Each guest is a whole QEMU, with `QEMU_RAM` each: two
   guests of 160 MB need 320 MB on the host, and the emulation's CPU
   time twice. They share the disk's contents, not the disk: each
@@ -445,7 +446,7 @@ Guidelines, from the kit's tests and 1991-tcz's:
 
 tests/peers (`make check`) runs the example on 3 guests with IPv6,
 each sending a UDP datagram to the others over both families with
-busybox's `nc`, then on 2 without it.
+busybox's `nc`, then on 2 without it, recorded.
 
 ## A video of the test: QEMU_RECORD and make qemu-video
 
@@ -478,6 +479,23 @@ later, on any machine that has it.
 - `QEMU_RECORD_START` waits for a text of the serial log before the
   first picture: `== test/` leaves out the boot and the loads. The
   section the first frame is in becomes the first chapter, at 0.
+- Without it, the recording begins with the boot, whose chapter is
+  `boot`. It also takes in the sections right after it that last less
+  than 1.5 s: `run.sh` prints a few at once (`machine`, then others
+  with `TEST_LOAD=no`), and the serial log gets them together or in two
+  lots a second apart, so which one lasted that second is luck.
+- `QEMU_VIDEO_END` stops the video at a section. The recording goes on
+  until the machine powers off, so a test on X ends with the text
+  console, and with checks nobody needs to watch. Print a section where
+  the part worth showing ends, `echo "== the end"`, before the last
+  checks, and set `QEMU_VIDEO_END="== the end"`. A test that fails
+  before it gets the whole video, and `tcz-video` says so.
+- `QEMU_VIDEO_CROP=448x480` keeps a window that size in the middle of
+  the screen, where a program centres it with no window manager;
+  `448x480+0+0` counts from the top left corner.
+- Both only choose what the video shows: `build/qemu-frames/` has all
+  the frames, so `tcz-video --end TEXT --crop SIZE build/qemu-frames
+  out.mp4` tries other values without booting again.
 - The times are the host's, taken when each picture was asked for. A
   busy host takes fewer than 8 a second; the video keeps the real
   times, so it shows the test at the speed it ran in QEMU, which is
@@ -492,9 +510,34 @@ later, on any machine that has it.
   (a benchmark) should run without it.
 - Only the main boot is recorded, not `qemu-test-alone`'s.
 
-1991-tcz's tour of its second version was recorded by hand: a second
-QEMU monitor through `QEMU_EXTRA` and a Python loop sending
-`screendump`. This is that, as settings and a target.
+### A video of several machines: make qemu-video-peers
+
+```sh
+make qemu-video-peers QEMU_PEERS=4 PEERS_TEST_SCRIPT=test/peers.sh \
+  QEMU_RECORD_START="== the table" QEMU_VIDEO_END="== the end" QEMU_VIDEO_CROP=552x584
+```
+
+runs `qemu-test-peers`, records every guest in
+`build/qemu-peers-frames/peer-N/`, and makes one
+`build/qemu-peers-video.mp4`: the screens side by side, two in a row
+for 2 to 4 guests, three for 5 to 9, so one sees what a machine does and
+what the others see of it. The chapters are the first guest's.
+
+- **The screens are in step.** Each recording begins when its own
+  serial log shows `QEMU_RECORD_START`, up to a second after the guest
+  printed it (scacchiaquattro-tcz's four were 0.8 s apart, and a move
+  reached one screen before it was made on another). But one host wrote
+  every frame, so `tcz-video` reads the dates of the first ones, and
+  begins the video when the last recording does. To make the video
+  elsewhere, copy the frames with their dates: `cp -a`, or `tar`.
+- Put `tcz_peers_wait` just before the section `QEMU_RECORD_START`
+  names, so the guests get there together: what comes before the last
+  one's first frame isn't in the video.
+- It lasts until the first of them reaches `QEMU_VIDEO_END`, or stops.
+- Each guest is recorded on its own: 8 pictures a second of four guests
+  are 32 for the host to take. If it falls behind, the video shows fewer
+  pictures at their right times; a lower `QEMU_RECORD_FPS` leaves the
+  guests more of the processor.
 
 ## Sound: QEMU_AUDIO = wav
 

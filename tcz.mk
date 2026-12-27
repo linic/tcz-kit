@@ -32,6 +32,8 @@
 #                      screen 8 times a second, then an MP4 (ffmpeg)
 #   make qemu-test-peers  QEMU_PEERS guests at once on one emulated
 #                      Ethernet, each running PEERS_TEST_SCRIPT
+#   make qemu-video-peers  qemu-test-peers, recorded: one MP4 with the
+#                      guests' screens side by side
 #   make             all of that, then copy the files, with their
 #                    sources (make sources), to release/<VERSION>/:
 #                    only if every test passed
@@ -252,6 +254,20 @@ QEMU_RECORD_FPS   ?= 8
 QEMU_RECORD_START ?=
 QEMU_VIDEO_FRAMES = $(BUILD_DIR)/qemu-frames
 QEMU_VIDEO        = $(BUILD_DIR)/qemu-video.mp4
+# The same for several guests (make qemu-video-peers): their screens
+# side by side in one video, in step.
+QEMU_PEERS_VIDEO_FRAMES = $(BUILD_DIR)/qemu-peers-frames
+QEMU_PEERS_VIDEO        = $(BUILD_DIR)/qemu-peers-video.mp4
+# What both videos show of the recording. QEMU_VIDEO_END: a text of the
+# "== " line of the section to stop at ("== the end", say, printed
+# before the test's last checks), no single quote in it; empty, or
+# never printed: the whole recording. QEMU_VIDEO_CROP: WIDTHxHEIGHT,
+# the middle of the screen, where a window is with no window manager,
+# or WIDTHxHEIGHT+X+Y. The frames are all kept either way.
+QEMU_VIDEO_END  ?=
+QEMU_VIDEO_CROP ?=
+TCZ_VIDEO = $(TCZ_KIT)/bin/tcz-video $(if $(QEMU_VIDEO_END),--end '$(QEMU_VIDEO_END)') \
+  $(if $(QEMU_VIDEO_CROP),--crop '$(QEMU_VIDEO_CROP)')
 QEMU_DISK     = $(BUILD_DIR)/qemu-disk
 # Kept after the test: "tail -f" it to follow a test while it runs.
 QEMU_SERIAL_LOG = $(BUILD_DIR)/qemu-serial.log
@@ -450,7 +466,7 @@ POINTER_TARGET ?= tinycore$(if $(filter-out i486,$(TCZ_CPU)),-$(TCZ_CPU))
 
 # ---------------------------------------------------------------
 
-.PHONY: all release push publish publish-check compare-bases sources symbols tcz companions check tinycore deps-scan tc-report image-tcz qemu-disk qemu-test qemu-test-alone qemu-boot qemu-test-peers qemu-video qemu-shell test lint host-setup clean distclean help
+.PHONY: all release push publish publish-check compare-bases sources symbols tcz companions check tinycore deps-scan tc-report image-tcz qemu-disk qemu-test qemu-test-alone qemu-boot qemu-test-peers qemu-video qemu-video-peers qemu-shell test lint host-setup clean distclean help
 
 all: release ## Build, check, test in QEMU, copy to release/VERSION/
 
@@ -675,22 +691,31 @@ qemu-test-peers: qemu-disk ## Boot QEMU_PEERS guests on one network, each runnin
 	$(TCZ_KIT)/bin/tcz-qemu-peers $(QEMU_PEERS) $(TC_CACHE)/vmlinuz $(TC_CACHE)/core.gz \
 	  $(QEMU_CPU) $(QEMU_RAM) $(QEMU_PEERS_DISK) $(QEMU_TIMEOUT) $(QEMU_PEERS_DIR)
 
-# qemu-test, recorded (QEMU_RECORD = QEMU_VIDEO_FRAMES), then the MP4,
-# with the test's sections as chapters, if this machine has ffmpeg.
-# The video is made when the test fails too (a failed test's is the one
-# to watch), and the target fails then. A make of its own, so that
-# QEMU_RECORD reaches qemu-test whatever config.mk says.
-qemu-video: ## Record qemu-test as a video: build/qemu-video.mp4 (needs ffmpeg)
-	@status=0; \
-	$(MAKE) --no-print-directory qemu-test QEMU_RECORD=$(QEMU_VIDEO_FRAMES) || status=$$?; \
-	if [ ! -s $(QEMU_VIDEO_FRAMES)/frames.txt ]; then \
-	  echo "qemu-video: no frames in $(QEMU_VIDEO_FRAMES)"; status=1; \
-	elif command -v ffmpeg > /dev/null 2>&1; then \
-	  $(TCZ_KIT)/bin/tcz-video $(QEMU_VIDEO_FRAMES) $(QEMU_VIDEO) || status=1; \
+# record-video TEST,RECORD,FRAMES,VIDEO: the target TEST, recorded into
+# RECORD (QEMU_RECORD), then the MP4 of FRAMES, RECORD or each guest's
+# directory in it, with the test's sections as chapters, if this
+# machine has ffmpeg. The video is made when the test fails too (a
+# failed test's is the one to watch), and the target fails then. A make
+# of its own, so that QEMU_RECORD reaches TEST whatever config.mk says.
+define record-video
+@status=0; \
+	$(MAKE) --no-print-directory $(1) QEMU_RECORD=$(2) || status=$$?; \
+	for dir in $(3); do \
+	  [ -s $$dir/frames.txt ] || { echo "$@: no frames in $$dir"; exit 1; }; \
+	done; \
+	if command -v ffmpeg > /dev/null 2>&1; then \
+	  $(TCZ_VIDEO) $(3) $(4) || status=1; \
 	else \
-	  echo "qemu-video: no ffmpeg on this machine (sudo apt-get install ffmpeg): the frames are in $(QEMU_VIDEO_FRAMES), tcz-video makes the video"; \
+	  echo "$@: no ffmpeg on this machine (sudo apt-get install ffmpeg): the frames are in $(2), tcz-video makes the video"; \
 	fi; \
 	exit $$status
+endef
+
+qemu-video: ## Record qemu-test as a video: build/qemu-video.mp4 (needs ffmpeg)
+	$(call record-video,qemu-test,$(QEMU_VIDEO_FRAMES),$(QEMU_VIDEO_FRAMES),$(QEMU_VIDEO))
+
+qemu-video-peers: ## Record qemu-test-peers as one video, the guests side by side: build/qemu-peers-video.mp4
+	$(call record-video,qemu-test-peers,$(QEMU_PEERS_VIDEO_FRAMES),$(foreach peer,$(shell seq $(QEMU_PEERS)),$(QEMU_PEERS_VIDEO_FRAMES)/peer-$(peer)),$(QEMU_PEERS_VIDEO))
 
 # "make test": a phony target, or make takes the package's test/
 # directory for an up-to-date file and does nothing.
