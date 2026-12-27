@@ -7,11 +7,11 @@ SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
 
 > **The kit aims at Tiny Core's i486 rule.** The instruction scan has
 > an `i486` level and uses it by default; the QEMU test boots on an
-> emulated `486` instead of a Pentium II; and the docs say to build for
+> emulated `486`; and the docs say to build for
 > an i486 (decisions.md, 14 says why, and what it costs). A package
 > checked here has been checked against what Tiny Core asks of an x86
-> extension, not against the ThinkPad 560Z. The scan's level and the
-> QEMU test's CPU are separate: a package that wants both as before
+> extension. The scan's level and the
+> QEMU test's CPU are separate: a package that wants both
 > sets both, or says it once with `TCZ_CPU = pentium2` (or `i586`).
 
 The part of making a Tiny Core Linux extension (`.tcz`) that's the
@@ -28,9 +28,12 @@ For every package, the kit:
   `.zsync`, and `SHA256SUMS`;
 - checks the result against the rules Tiny Core's checker (submitqc)
   enforces, without root;
-- boots the official Tiny Core 17.1 in QEMU on an emulated 486 (what
-  Tiny Core's rules ask of an x86 extension; `QEMU_CPU=pentium2` is the
-  ThinkPad 560Z's), loads the extensions and their
+- boots the official Tiny Core 17.1 in QEMU on an emulated 486 as
+  Tiny Core's rules ask of an x86 extension.
+- `QEMU_CPU=pentium2` can also be used in cases where compatibility
+  with a 486 is impossible for example.
+  ThinkPad 560Z's)
+- the kit loads the extensions and their
   dependencies with the real `tce-load`, checks that every program
   finds its shared libraries, and runs the package's own test;
 - boots again for each extension listed in `TEST_ALONE`, with only
@@ -52,20 +55,10 @@ machine, that needs the same squashfs-tools version, and, if the kit
 has to strip a program, the same binutils: see
 [how a .tcz is made](docs/how-a-tcz-is-made.md), section 6.)
 
-It grew out of earlier repositories: `protoc-tcz`, and `qemu-test`
-(how to test on an emulated 560Z). The packages built with it so far:
-`gh-tcz`, the GitHub CLI, `glab-tcz`, the GitLab CLI, both cross-
-compiled with Go; `protoc-tcz`, the Protocol Buffers compiler,
-compiled inside a Tiny Core image with `tcz-docker-export` for an
-i486; `libgl-xlib-tcz`, `libGL-xlib.tcz`: Mesa's OpenGL in software
-for any X server, Xvesa included, without SSE, installed beside
-`libGL.tcz`; `ultimate-stunts-tcz`, a 3D racing game that depends on
-it, tested by driving its menus and watching a replay; `chawan-tcz`,
-a text-mode web browser, compiled inside a Tiny Core image by its gcc
-with no CPU flags, and checked for a real i586; and `ripgrep-tcz`,
-`rg`, compiled inside a Tiny Core image with rust-i486 from its crate
-on crates.io, every dependency pinned by its `Cargo.lock`, and checked
-for an i486 (the scan and QEMU's 486).
+It grew out of a several internal tests with an LLM asked to compile
+and package various programs, `gh`, `glab`, `protoc`.
+The packages built with it so far are hosted on the same account in
+different repos which use it as a submodule.
 
 A package's repository, its git bundle and its published repository are
 all named `NAME-tcz`, after the program. The extension takes Tiny
@@ -358,71 +351,16 @@ changelog.txt          the kit's releases, one line each, ending with the versio
 CLAUDE.md              conventions for working on this repository
 ```
 
-## How it was checked
+## How to check
 
-0.2.2, on December 20, 2026, on the same cloud machine, with the
-same tools, after six package tasks moved linic's 19 packages to 0.2.0
-and 0.2.1 and wrote down what the kit got wrong:
+At any time, the kit can be checked using `make check`. While in the repo:
 
-- `make check`: every target, nothing failed: 439 `ok` lines in one
-  run. Then, with the two commits from the millicore module work
-  (`TC_BOOT_SOURCES`, `tcz-get-deps --tree-kernel`), again: 367 `ok`
-  lines up to `xvesa-test`, where Docker had stopped on the machine
-  (`tcz-docker-export` said so), then `xvesa-test`, `compare-test`,
-  `publish-test` and `boot-test` with Docker started again: 108 more,
-  nothing failed.
-- `tcz-get-deps` on the real mirrors with Tiny Core's own `md5.db.gz`:
-  distro.ibiblio.org's gnupg.tcz (2.1.9) passed over, mirrors.dotsrc.org's
-  (2.5.24, 256481fb...) taken.
-- `shared-test`: the eight files shared with core-kit are still
-  0b69048's, byte for byte (`TCZ_CPU` passes `--cpu` to `tcz-scan-sse`
-  rather than changing it).
-- Not rebuilt here: the 19 packages themselves. Their tasks built them
-  on 0.2.0 or 0.2.1 with these fixes as patches (sources archives, the
-  platform, the versioned names, the symbols); the reference check,
-  `TCZ_CPU` and the new messages are new to them.
+```sh
+make check 2>&1 | tee ../check.log
+grep -c '^ok' ../check.log; grep -n 'FAIL\|Error' ../check.log | head
+```
 
-0.2.1, on December 20, 2026, on the same cloud machine, with the
-same tools:
-
-- `make check`: every target, 403 `ok` lines, nothing failed.
-- `TC_IMAGE` is now unofficial-microcore:17.1-x86 from Docker Hub
-  (c797e0ca, `linux/386`, gcc 15.2.0 compiling for an i486 by
-  default) and `TC_IMAGE_CHECK` tcl-core-x86:17.1-x86 (bb79a88,
-  labelled `linux/amd64`). xkeys, xevents and `tests/compare-bases`'
-  C program compiled in both to the same bytes.
-- `tests/symbols`: a program built at `-O2` and one at `-O0` with the
-  build machine's gcc, kept unstripped by `tcz-normalize`, packed by
-  `tcz-symbols`, and checked against the stripped copies that ship
-  (same `.text`). Not yet tried on a real crash with gdb.
-
-0.2.0, on December 19, 2026, on a cloud machine (4 cores, Ubuntu
-24.04, QEMU 8.2.2, squashfs-tools 4.6.1, zsync 0.6.2, shellcheck
-0.9.0, REUSE 6.3.0, Docker 29.10), with core-kit 0b69048 cloned next
-to the kit:
-
-- `make check`: every target, 382 `ok` lines, nothing failed, all
-  downloads from Tiny Core's HTTPS mirrors (`TC_MIRRORS`'s default).
-  Among them `reuse lint` on the whole repository, `shared-test` (the
-  eight files are core-kit 0b69048's, byte for byte), the example from
-  scratch and again from its sources archive (the same `.tcz` files
-  and archive), xkeys on Xvesa compiled in `TC_IMAGE`, and
-  `make publish` on the example's release with a throwaway key and a
-  stand-in glab.
-- `TC_IMAGE_CHECK` set to a local image made from
-  docker-unofficial-microcore's files with Tiny Core 17.1's own
-  `rootfs.gz`, `linux/386`: xkeys, xevents and `tests/compare-bases`'
-  C program compiled to the same bytes as in `TC_IMAGE`. That checks
-  the mechanism, and that the way an image is made changes nothing in
-  what compiles in it; rebuilt binaries against Tiny Core's waits for
-  unofficial-microcore's published image.
-- The example's `tcz-kit-hello.tcz` and `tcz-kit-hello-doc.tcz` md5s
-  changed from 0.1.5's: their files carry the new licence headers and
-  the GPL-2.0's `LICENSE`, nothing else. The meta extension's didn't.
-
-Not run here: a real ThinkPad 560Z (the QEMU test boots the official
-kernel, which needs more than its 64 MB), and a package that compiles
-C or C++ in the image rebuilt against its last release.
+The last time, 498 ok lines printed with no failure nor errors.
 
 ## Shared with core-kit
 

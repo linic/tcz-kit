@@ -1,2 +1,2 @@
 2026/12/20 First release: GPL-2.0-or-later with REUSE, core-kit 0.1.0's shared files, compiled in unofficial-microcore and compared with tcl-core-x86, mirrors checked against Tiny Core's own md5 list, the unstripped programs kept with each release, make publish, 0.2.2
-2026/12/26 Pointers as a NAME.tcz.pointer file, 0.2.3
+2026/12/26 Pointers as a NAME.tcz.pointer file, PATH fix for mke2fs 0.2.3
