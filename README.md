@@ -32,7 +32,6 @@ For every package, the kit:
   Tiny Core's rules ask of an x86 extension.
 - `QEMU_CPU=pentium2` can also be used in cases where compatibility
   with a 486 is impossible for example.
-  ThinkPad 560Z's)
 - the kit loads the extensions and their
   dependencies with the real `tce-load`, checks that every program
   finds its shared libraries, and runs the package's own test;
@@ -55,7 +54,7 @@ machine, that needs the same squashfs-tools version, and, if the kit
 has to strip a program, the same binutils: see
 [how a .tcz is made](docs/how-a-tcz-is-made.md), section 6.)
 
-It grew out of a several internal tests with an LLM asked to compile
+It grew out of several private sessions with an LLM asked to compile
 and package various programs, `gh`, `glab`, `protoc`.
 The packages built with it so far are hosted on the same account in
 different repos which use it as a submodule.

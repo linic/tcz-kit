@@ -112,7 +112,7 @@
 
 set -eu
 # In Debian, /usr/sbin is not in the regular PATH.
-# mke2fs ends up missing although e2fsprogrs is installed.
+# mke2fs ends up missing although e2fsprogs is installed.
 PATH="$PATH:/usr/sbin:/sbin"
 export PATH
 PROG='tcz-qemu'
