@@ -198,8 +198,11 @@ else
   result "tcz-release-pointers: writes the pointers" 1
   cat "$tmp/rp.log"
 fi
-expect "a pointer per .tcz, none for another file" \
+only_tcz_pointers()
+{
   [ -f "$rp/a.tcz.pointer" ] && [ -f "$rp/b.tcz.pointer" ] && [ ! -e "$rp/a.tcz.info.pointer" ]
+}
+expect "a pointer per .tcz, none for another file" only_tcz_pointers
 expect "its lines: target, size, sha256, GitLab's release as source, GitLab's link then GitHub's, no signature" \
   [ "$(cat "$rp/b.tcz.pointer")" = "version tcz-pointer/1
 name b.tcz
@@ -278,7 +281,11 @@ git_ -C "$g/github.git" tag -d 1 > /dev/null
 : > "$GH_CALLS"
 rm -f "$d/SHA256SUMS.sig"
 if GH_DRY_RUN=yes ghp; then result "gh: a dry run passes" 0; else result "gh: a dry run passes" 1; cat "$tmp/gh.log"; fi
-expect "and nothing signed or uploaded" [ ! -e "$d/SHA256SUMS.sig" ] && [ ! -s "$GH_CALLS" ]
+gh_untouched()
+{
+  [ ! -e "$d/SHA256SUMS.sig" ] && [ ! -s "$GH_CALLS" ]
+}
+expect "and nothing signed or uploaded" gh_untouched
 gpg --batch --yes --detach-sign --output "$d/SHA256SUMS.sig" "$d/SHA256SUMS"
 cp "$d/SHA256SUMS.sig" "$g/gh-good.sig"
 : > "$GH_CALLS"
@@ -335,7 +342,11 @@ else
   result "make publish-check with GITHUB_URL: both dry runs" 1
   tail -n 20 "$tmp/qmake.log"
 fi
-expect "and nothing uploaded" [ ! -s "$GLAB_CALLS" ] && [ ! -s "$GH_CALLS" ]
+neither_called()
+{
+  [ ! -s "$GLAB_CALLS" ] && [ ! -s "$GH_CALLS" ]
+}
+expect "and nothing uploaded" neither_called
 if qmake publish; then
   result "make publish with GITHUB_URL: GitLab, then GitHub" 0
 else
