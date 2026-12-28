@@ -53,6 +53,7 @@
 #                     key, local projects and stand-ins for glab and gh
 #   make boot-test    make qemu-boot on the example: another CPU,
 #                     TEST_DEPS and script, nothing built again
+#   make push         the kit itself to the hosts config.mk names
 #   make host-setup   install the tools (Debian/Ubuntu, uses sudo)
 #   make clean        delete the example's build/
 
@@ -60,9 +61,12 @@
 # same file tcz.mk includes, exported.
 include lib/images.mk
 
+# Where "make push" sends the kit.
+include config.mk
+
 SCRIPTS = bin/* lib/common.sh guest/bootlocal.sh guest/run.sh guest/tcz-x.sh guest/tcz-keys.sh guest/tcz-peers.sh tests/scan-sse/run.sh tests/scan-deps/run.sh tests/get-deps/run.sh tests/example-archive/run.sh tests/crates/run.sh tests/fetch/run.sh tests/sources/run.sh tests/meta/run.sh tests/git/run.sh tests/docker-export/run.sh tests/wav/run.sh tests/xkeys/run.sh tests/video/run.sh tests/record/run.sh tests/record/count.sh tests/record/load.sh tests/console/run.sh tests/console/console.sh tests/peers/run.sh tests/peers/peers.sh tests/xvesa/run.sh tests/xvesa/xvesa.sh tests/boot/run.sh tests/boot/cpu.sh tests/shared/run.sh tests/compare-bases/run.sh tests/push/run.sh tests/publish/run.sh tests/symbols/run.sh tests/settings/run.sh
 
-.PHONY: check lint shared-test symbols-test settings-test scan-test report-test deps-test archive-test crates-test fetch-test git-test docker-export-test wav-test xkeys-test video-test sources-test meta-test example record-test console-test peers-test xvesa-test compare-test push-test publish-test boot-test host-setup clean
+.PHONY: check lint shared-test symbols-test settings-test scan-test report-test deps-test archive-test crates-test fetch-test git-test docker-export-test wav-test xkeys-test video-test sources-test meta-test example record-test console-test peers-test xvesa-test compare-test push-test publish-test boot-test push host-setup clean
 
 check: lint shared-test symbols-test settings-test scan-test report-test deps-test crates-test fetch-test git-test docker-export-test wav-test xkeys-test video-test sources-test meta-test example archive-test record-test console-test peers-test xvesa-test compare-test push-test publish-test boot-test
 
@@ -166,6 +170,11 @@ publish-test: example
 # leave the example's build/ as they need it.
 boot-test: example console-test peers-test xvesa-test
 	tests/boot/run.sh
+
+# The kit on both hosts, the same way as a package (bin/tcz-push).
+# CREATE=yes makes a project that isn't there, public.
+push: ## Push the branch to PROJECT_URL and GITHUB_URL (config.mk)
+	bin/tcz-push $(if $(filter yes,$(CREATE)),--create) '$(PROJECT_URL)' '$(GITHUB_URL)'
 
 host-setup:
 	bin/tcz-host-setup
