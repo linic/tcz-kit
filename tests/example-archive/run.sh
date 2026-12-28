@@ -6,9 +6,9 @@
 # Builds the example package from its sources archive, as someone who
 # downloaded it from a release would: unpacked where there's no git
 # (a temporary directory, outside this repository), "make" builds,
-# checks, tests in QEMU and writes a release. Its SHA256SUMS must be
+# checks and writes a release. Its SHA256SUMS must be
 # the example's: the same .tcz files, and the same sources archive,
-# byte for byte. Tiny Core and the test's extensions come from the
+# byte for byte. Tiny Core and the extensions scanned come from the
 # example's cache, which aren't in the archive. "make check" runs it
 # after building the example.
 #

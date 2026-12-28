@@ -60,7 +60,7 @@
 #                   passes LOCAL_DEP_DIRS here
 #   --package-dep FILE  one of the package's .dep files (repeat): with
 #                   them, an extension with findings that only the
-#                   test's extensions (TEST_DEPS) bring is labeled so,
+#                   extra extensions (DEPS_SCAN_EXTRA) bring is labeled so,
 #                   by the .dep files in DIR (tcz-get-deps copies them)
 #   --only NAME     check only NAME.tcz (repeat for more): to report on
 #                   official extensions by name (make tc-report)
@@ -183,9 +183,9 @@ done
 cpu=$1
 dir=$2
 case $cpu in
-  i486) cpu_name='an i486'; qemu_cpu=486 ;;
-  pentium2) cpu_name='a Pentium II'; qemu_cpu=pentium2 ;;
-  i586) cpu_name='an i586'; qemu_cpu=pentium ;;
+  i486) cpu_name='an i486' ;;
+  pentium2) cpu_name='a Pentium II' ;;
+  i586) cpu_name='an i586' ;;
   *) die "$cpu: the CPU is i486, i586 or pentium2." ;;
 esac
 [ -d "$dir" ] || die "$dir is not a directory."
@@ -343,7 +343,7 @@ check_deps()
 # "FILE<tab>LIBRARY<tab>EXTENSIONS THAT HAVE IT<tab>OTHER VERSIONS",
 # into $work/missing-libs. A library is there if a file or link of
 # that name is, in whatever directory: lenient, as the loader also
-# needs it on its path, but that's for the QEMU test to see.
+# needs it on its path, but that's for a test that loads it to see.
 check_libs()
 {
   {
@@ -499,8 +499,8 @@ sse_section()
     echo "**\`cmov\`, \`fcomi\`, \`fucomi\`, the long \`nop\` (\`nopw\`, \`nopl\`).** The"
     echo "Pentium Pro added them, and compilers use them freely when told"
     echo "the CPU has them: they're rarely behind a check. A 486 and a"
-    echo "Pentium (and a K6) stop at the first one; QEMU's \`486\` and"
-    echo "\`pentium\` CPUs do too."
+    echo "Pentium (and a K6) stop at the first one, and so do an"
+    echo "emulator's."
   fi
   if has atomic64; then
     echo
@@ -519,7 +519,8 @@ sse_section()
     echo "leaves it asks for: a CPU answers a leaf above its highest (leaf 0's"
     echo "\`eax\`, or \`0x80000000\`'s for the extended ones) with another"
     echo "leaf's data, which can turn a feature on that isn't there."
-    echo "QEMU's \`486\` runs \`cpuid\`, so a test there can't show this."
+    echo "An emulated 486 may run \`cpuid\`, and then a test there can't"
+    echo "show this."
   fi
   if has lzcnt; then
     echo
@@ -747,11 +748,11 @@ write_report()
     echo
     if [ -s "$work/report" ]; then
       if grep -qx simd "$work/groups"; then
-        echo "- crispy-doom stopped with \"Illegal instruction\" in libSDL2 at its first frame, on QEMU's $qemu_cpu CPU."
+        echo "- crispy-doom stopped with \"Illegal instruction\" in libSDL2 at its first frame, on $cpu_name (NAME THE MACHINE OR THE EMULATOR)."
       elif grep -qx ppro "$work/groups"; then
-        echo "- PROGRAM stopped with \"Illegal instruction\" in LIBRARY when it DID WHAT, on QEMU's 486 CPU, which refuses \`cmov\` and \`fucomi\`."
+        echo "- PROGRAM stopped with \"Illegal instruction\" in LIBRARY when it DID WHAT, on a 486 (NAME THE MACHINE OR THE EMULATOR), which has no \`cmov\` and no \`fucomi\`."
       elif grep -qx cpuid "$work/groups"; then
-        echo "- Read in the source (FILE, FUNCTION): \`cpuid\` with no EFLAGS.ID test before it. QEMU's 486 runs \`cpuid\`, so no test there shows it; on a 486 without CPUID it stops at \"Illegal instruction\"."
+        echo "- Read in the source (FILE, FUNCTION): \`cpuid\` with no EFLAGS.ID test before it. An emulated 486 may run \`cpuid\` and not show it; on a 486 without CPUID it stops at \"Illegal instruction\"."
       else
         echo "- PROGRAM stopped with \"Illegal instruction\" in LIBRARY when it DID WHAT, on WHICH MACHINE."
       fi
@@ -794,7 +795,7 @@ own_kit_note()
 
 # The extensions the package's own .dep files bring (with
 # --package-dep), from the .dep files in DIR: one name per line, in
-# $work/package-tree. The rest are only the test's (TEST_DEPS).
+# $work/package-tree. The rest are only the extra ones' (DEPS_SCAN_EXTRA).
 : > "$work/package-tree"
 if [ -n "$package_deps" ]; then
   {
@@ -889,7 +890,7 @@ for tcz in "$dir"/*.tcz; do
     flagged=$((flagged + 1))
     if test_only "$name"; then
       test_flagged="$test_flagged $name"
-      label=" (only the test's: TEST_DEPS brings it, the package doesn't)"
+      label=" (only DEPS_SCAN_EXTRA brings it, the package doesn't)"
     else
       label=""
     fi
@@ -939,7 +940,7 @@ in your way, replace the extension or make a variant
 (writing-a-package.md, section 1), and send the draft."
 fi
 if [ -n "$test_flagged" ]; then
-  say "only for the test (TEST_DEPS), not loaded by the package:$test_flagged"
+  say "only through DEPS_SCAN_EXTRA, not loaded by the package:$test_flagged"
 fi
 if [ -n "$own_flagged" ]; then
   say "your packages' (LOCAL_DEP_DIRS), notes above, no draft:$own_flagged"

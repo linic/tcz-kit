@@ -3,3 +3,4 @@
 2026/12/27 make push: a package's branch on GitLab and GitHub, the projects created on request, each host checked 0.2.4
 2026/12/27 TEST_LOAD=no: the test script loads the extensions, for a video of the loading 0.2.5
 2026/12/27 make qemu-video-peers: one video of several guests, side by side and in step; QEMU_VIDEO_END and QEMU_VIDEO_CROP; a recording of the boot opens with the chapter "boot" 0.2.6
+2026/12/28 The kit makes and checks extensions, and no longer boots Tiny Core: a package names its own tests in RELEASE_TESTS; DEPS_SCAN_EXTRA; make push for the kit itself 0.3.0

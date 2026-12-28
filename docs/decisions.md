@@ -45,18 +45,12 @@ Checking the CPU:
 21. [Scanning what a package loads](#21-scanning-what-a-package-loads)
 22. [Drafts for Tiny Core](#22-drafts-for-tiny-core)
 
-Testing:
+Testing (the numbers have gaps, so that a number always means the same
+decision):
 
-23. [A real Tiny Core in QEMU, with the official kernel](#23-a-real-tiny-core-in-qemu-with-the-official-kernel)
-24. [The test machine has no network](#24-the-test-machine-has-no-network)
-25. [The library check fails for the package, warns for dependencies](#25-the-library-check-fails-for-the-package-warns-for-dependencies)
 26. [Tests gate the release, shellcheck and reuse lint first](#26-tests-gate-the-release-shellcheck-and-reuse-lint-first)
-27. [Test-only extensions, and dependencies from local directories](#27-test-only-extensions-and-dependencies-from-local-directories)
-28. [Extensions alone, and extra boots](#28-extensions-alone-and-extra-boots)
-29. [Files, screenshots and video out of the test](#29-files-screenshots-and-video-out-of-the-test)
-30. [Typing into the test: X and the console](#30-typing-into-the-test-x-and-the-console)
-31. [Several guests on one network](#31-several-guests-on-one-network)
-32. [Sound in the test, and kernel module extensions](#32-sound-in-the-test-and-kernel-module-extensions)
+27. [Dependencies from local directories](#27-dependencies-from-local-directories)
+32. [Kernel module extensions, and another kernel](#32-kernel-module-extensions-and-another-kernel)
 
 Licences, shared files and publishing:
 
@@ -65,6 +59,7 @@ Licences, shared files and publishing:
 35. [Releases signed and published from the build machine](#35-releases-signed-and-published-from-the-build-machine)
 36. [Pointers in each release, and the same release on GitHub](#36-pointers-in-each-release-and-the-same-release-on-github)
 37. [One push for both hosts](#37-one-push-for-both-hosts)
+38. [Loading an extension is the package's own test](#38-loading-an-extension-is-the-packages-own-test)
 
 ## 1. A separate repository, used as a git submodule
 
@@ -110,7 +105,7 @@ change. The kit's own steps are phony and run every time: they take
 seconds, and always rebuilding means never trusting a stale file.
 
 The cost: a phony step can't be a prerequisite of something that must
-not rebuild (section 28 has the case).
+not rebuild, such as another boot of what was just tested.
 
 ## 3. The build never edits tracked files
 
@@ -384,7 +379,7 @@ bytes, but `tce-load` links each of its files into `/` (`cp -ais`),
 and `/` is Tiny Core's root filesystem, in RAM. Each file costs about
 0.6 KB of kernel memory that stays while the extension is loaded (the
 link's inode and directory entry), and about as much again in caches
-the kernel can free. Measured in Tiny Core 17.1 under QEMU with 512 MB:
+the kernel can free. Measured in Tiny Core 17.1 on an emulated PC with 512 MB:
 an extension of 68,000 small HTML files took about 40 MB of kernel
 memory, and with 128 MB the root filesystem ran out of inodes ("No
 space left on device"), since their number scales with RAM.
@@ -403,8 +398,7 @@ A program that links against Tiny Core's libraries is compiled in a
 32-bit Tiny Core Docker image, so it gets the same libraries and
 compiler as Tiny Core's own extensions. The kit packages on the build
 machine: that needs mksquashfs, zsyncmake, md5sum and awk, two Debian
-packages (squashfs-tools, zsync) beyond the usual tools. Testing is in
-QEMU (section 23), not Docker.
+packages (squashfs-tools, zsync) beyond the usual tools.
 
 Getting the result out of the image is the same four steps every
 time, and `tcz-docker-export` does them: empty the output directory,
@@ -442,7 +436,7 @@ unofficial-microcore, once both compiles are known to have loaded the
 same extensions (`tce-load -wi` takes what the mirror has that minute;
 `IMAGE_TCZ` pins them). Until the remade image is published, the two
 images are also made differently (the older one by innovarew's
-method); building xkeys and a small C program in docker-unofficial-
+method); building two small C programs in docker-unofficial-
 microcore's files with Tiny Core's own `rootfs.gz` gave the same bytes
 as in the older image, so how an image is made changed nothing there.
 
@@ -469,9 +463,8 @@ architectures are OK and a higher `-march` isn't. Tiny Core's own
 build agrees: 17.1's kernel is built with `CONFIG_M486=y`, glibc with
 `-march=i486 -mtune=i686`, and its gcc is configured for
 `i486-pc-linux-gnu`. submitqc never looks at instructions, so the kit
-checks it: the scan's default level is i486 (section 19), the test's
-`QEMU_CPU` is `486`, and the scan of dependencies is
-`DEPS_SCAN_CPU = i486`.
+checks it: the scan's default level is i486 (section 19), and so is the
+scan of dependencies (`DEPS_SCAN_CPU = i486`).
 
 How a package meets it:
 
@@ -488,7 +481,7 @@ How a package meets it:
   Its target has no `AtomicU64`, which a few crates assume
   (portable-atomic, blake3, heapless 0.8): writing-a-package.md,
   section 3. An i586 target isn't enough: its programs hold
-  `cmpxchg8b`, and die on QEMU's 486 at their first 64-bit atomic.
+  `cmpxchg8b`, and die on an emulated 486 at their first 64-bit atomic.
 - **Go can't.** A Go program, built with `GO386=softfloat`, still
   fails the i486 and i586 levels (its runtime and `math` hold
   instructions those CPUs lack), and only a patched Go would change
@@ -503,7 +496,7 @@ The costs:
   tuning adds `-mtune=pentium2`, which keeps the i486 instruction set.
   The wiki's `-mtune=i686` keeps it too, but GCC reads it as
   `generic`: tuning for current CPUs, not the Pentium II. The difference in speed isn't
-  measured: QEMU doesn't model a CPU's timing.
+  measured: an emulator doesn't model a CPU's timing.
 - It depends on how Tiny Core configures gcc: a gcc that turned SSE2
   on by default would need flags, and the scan would say so.
 - Passing is about instructions, not a test on a 486. Tiny Core's own
@@ -649,7 +642,7 @@ The costs:
 ## 19. A static scan and a test run
 
 `tcz-scan-sse` disassembles a program and lists every function with an
-instruction the target CPU lacks; the QEMU test runs it on an emulated
+instruction the target CPU lacks; a test can run it on an emulated
 486. Neither is enough alone. The run proves only the code it
 executed, and programs often pick a faster path after asking the CPU.
 The scan sees every instruction but can't know which ones a CPU check
@@ -690,8 +683,8 @@ result on an older CPU instead of crashing, and the scan can't tell it
 from a `rep bsf`. Such code is compiled with BMI1 on, and its other
 BMI1 instructions (`andn`, `blsr`, ...) are still flagged.
 
-What QEMU's 486 does (QEMU 8.2.2, a test program for each
-instruction): it refuses `cmov`, `fcomi`, `cmpxchg8b`, `fxsave`,
+An emulated 486 isn't a real one. QEMU 8.2.2's, with a test program for
+each instruction, refuses `cmov`, `fcomi`, `cmpxchg8b`, `fxsave`,
 `femms` and SSE; it runs `rdtsc`, `cpuid`, MMX, the long `nop` and
 `fisttp`, which a real 486 doesn't. So the scan is the only check of
 those, and the test is the only check of what the scan can't see (a
@@ -728,8 +721,8 @@ So:
 
 - Read the function before you allowlist it, whichever version built
   it: the check is a `pushf`/`popf` pair and a test of bit 21
-  (0x200000) before the first `cpuid`. QEMU's 486 runs `cpuid`, so the
-  test can't show it.
+  (0x200000) before the first `cpuid`. An emulated 486 may run `cpuid`,
+  and then no test there shows it.
 - A package that moves from 1.99.1 to 1.100.1 rewrites the line's
   comment, not its pattern: the function's name doesn't change.
 - Not covered by the patch: C or C++ code a Rust program carries (LLVM's
@@ -744,14 +737,14 @@ The scan of section 19 sees what a package compiles, not what it
 loads. Example: 17.x's `SDL2.tcz` is compiled with `-msse` (SDL's
 configure adds it to every file), so a program compiled without SSE
 can pass its own scan and die at its first frame, inside SDL. So
-`deps-scan` scans the package's dependency tree and `TEST_DEPS`' (the
-test loads those too) before the QEMU test, with `tcz-scan-sse
+`deps-scan` scans the package's dependency tree, and that of
+`DEPS_SCAN_EXTRA` (what a test loads besides), with `tcz-scan-sse
 --stripped`, since every official extension is stripped. It warns; it
 doesn't fail.
 
 Labels keep the findings apart:
 
-- An extension only the test's tree brings is marked so, in the
+- An extension that only `DEPS_SCAN_EXTRA` brings is marked so, in the
   warning and the summary (`--package-dep`, from the package's `.dep`
   files).
 - Your other packages, from `LOCAL_DEP_DIRS`, get the same scan as a
@@ -765,7 +758,7 @@ The costs:
 - A warning, not a verdict. With no function names there's no
   allowlist, and code behind a CPU check (SDL's MMX blitters, OpenSSL)
   is reported like the rest: someone has to read it.
-- Time and disk before each QEMU test: every dependency is unpacked
+- Time and disk before each release: every dependency is unpacked
   and disassembled, a few seconds for SDL2's tree, longer for one with
   LLVM. `DEPS_SCAN_CPU =` (empty) turns it off.
 - The `.dep` walk behind `--package-dep` uses only the `.dep` files in
@@ -827,86 +820,29 @@ The costs:
   install time isn't in `provides.db`. `Libs:` lines aren't read. A
   test that runs the code is still the proof.
 - A library counts as there if a file of that name is, in any
-  directory: lenient. The QEMU test runs the real loader.
+  directory: lenient. Only a test that loads it runs the real loader.
 - The mirror's indexes are as fresh as the cache: delete them from
   `TCZ_CACHE` to pick up the mirror's changes. Without the network,
   version and maintainer are "unknown".
-- `deps-scan` needs `core.gz` (about 14 MB) the first time; the QEMU
-  test downloads it anyway.
+- `deps-scan` needs `core.gz` (about 14 MB) the first time.
 - "Where it may come from" names known cases (SDL2's configure, Mesa's
   meson); they'll age.
 
-## 23. A real Tiny Core in QEMU, with the official kernel
-
-Tests boot the official 17.1 kernel and `core.gz` in QEMU, with the
-real `tce-load` and its loop mounts, on an emulated 486 (`QEMU_CPU`).
-Docker can't do that: its Tiny Core can't loop-mount (its `tce-load`
-is patched to copy files), it runs on the host's CPU, so it can't tell
-whether a program needs SSE, and it shares the host's kernel. The
-official kernel has a serial console (the boot reaches the host's log,
-and `make qemu-shell` works in a terminal), the IDE driver for QEMU's
-disk, and a network driver QEMU emulates.
-
-A package can add QEMU options (`QEMU_EXTRA`, split on spaces) and Tiny
-Core boot codes (`QEMU_BOOTCODES`, such as `vga=788` for a
-framebuffer), for every boot. QEMU options can't replace the kit's
-command line, so boot codes have their own setting: a second `-append`
-would replace the first. Refused, because the test depends on them:
-`-accel` and `-enable-kvm` (with KVM the host's CPU runs the code, not
-QEMU's model), and the boot codes `console=`, `tcz_test` and
-`tcz_keys`.
-
-The costs:
-
-- A test takes 20 seconds to a few minutes, not seconds, and QEMU
-  must be installed.
-- The official Tiny Core needs about 80 MB of RAM (`QEMU_RAM` is 96),
-  so the test can't show whether a program runs with less.
-- `QEMU_EXTRA` has no quoting, and whatever it says is QEMU's to
-  accept. `-icount shift=N` ties the guest's clock to its instruction
-  count, which gives a program's own timings a fixed CPU speed, but
-  leaves out memory and video.
-
-## 24. The test machine has no network
-
-Dependencies are downloaded on the host, checked against their
-`.md5.txt`, kept in `cache/`, and put on the test disk. The emulated
-machine has no network card (`QEMU_NETWORK = none`). So a test can't
-depend on a server being up, the second run works offline, and what's
-tested is exactly what was downloaded.
-
-`QEMU_NETWORK=user` gives the guest QEMU's NAT, for exploring or for
-an extra boot that must download (section 28). It goes through the
-build machine's network, proxy included: a proxy that intercepts TLS
-intercepts the guest too, and the test adds its CA to the guest's
-certificate file (testing-in-qemu.md). Several guests talk on a
-network of their own (section 31).
-
-The cost: the cache can be stale. `make distclean` empties it.
-
-## 25. The library check fails for the package, warns for dependencies
-
-After loading, every ELF file of every loaded extension goes through
-`ldd`. Example: 17.x's `git.tcz` needs `libpcre2-8.so.0`, version
-`PCRE2_10.47`, which `pcre21042.tcz` provides, but its `.dep` doesn't
-list it, so git can't start on a fresh system.
-
-Checking dependencies' files strictly is too strict:
-`pcre21042.tcz` itself ships `pcre2grep` and `pcre2test`, which need
-libraries it doesn't list, and a program that uses the library never
-runs them. So a missing library in the package's own extensions fails
-the test (its `.dep` is yours to fix); in a dependency, it's a warning.
-If the package uses that file, its own test, which runs it, fails
-anyway.
-
 ## 26. Tests gate the release, shellcheck and reuse lint first
 
-`make` copies the files to `release/<version>/` only after the QEMU
-tests passed: there's no way to get an untested file into `release/`
-by accident. `build/out/` holds the latest build, tested or not.
-`make test` runs every boot without making a release.
+`make` copies the files to `release/<version>/` only after the kit's
+checks and the package's own tests passed: there's no way to get an
+untested file into `release/` by accident. `build/out/` holds the
+latest build, tested or not.
 
-`check` depends on `lint`, so `make check`, `make test` and the
+`RELEASE_TESTS` names the package's tests, make targets of its own
+(section 38). Without it there's no release, rather than an untested one:
+that a package has no test is for it to say (`none`), since forgetting
+looks the same. Each name has to be a `.PHONY` target. A package has a
+folder `test/`, and make would find that "test" is up to date, run
+nothing, and go on.
+
+`check` depends on `lint`, so `make check` and the
 release run shellcheck on `LINT_FILES` first, before anything is
 squashed: a release can't go out with a script shellcheck would have
 stopped. Options: `-x` (follow what a script sources; a
@@ -935,15 +871,7 @@ build machine, from pipx rather than the distribution. shellcheck's versions dis
 (Ubuntu 24.04) flags `[ a ] && [ b ] || cmd` (SC2015), and a newer one
 may flag more.
 
-## 27. Test-only extensions, and dependencies from local directories
-
-Two settings let a package's QEMU test go beyond its own `.dep` files.
-
-`TEST_DEPS` lists extensions only the test needs: an X server for a
-graphical program, a tool to send it keys. They aren't in the
-package's `.dep`, because a person using the program brings their own
-(Xvesa, Xorg), and they're loaded after the package's extensions, so a
-line missing from the package's `.dep` still fails the test.
+## 27. Dependencies from local directories
 
 `LOCAL_DEP_DIRS` lists directories of extensions that aren't on the
 mirror, or that replace one that is, such as another package's
@@ -956,257 +884,26 @@ how a replacement is tested with the official extensions that use it
 
 The costs:
 
-- A bigger test disk, and a test-only extension with an incomplete
-  `.dep` is completed by hand in `TEST_DEPS`. Example: 17.x's
-  `xorg-server.tcz`, whose Xvfb needs `libGL` and `xkeyboard-config`,
-  and `bc.tcz`, which needs `readline.tcz`.
 - The path depends on where the other repository is checked out (a
   sibling directory by convention), and the test can't show that
   people will find the dependency: `tce-load -wi` knows one mirror.
 
-## 28. Extensions alone, and extra boots
+## 32. Kernel module extensions, and another kernel
 
-The main test loads all of a package's extensions. That hides a
-missing `.dep` line when one extension needs another, and a
-replacement made of parts (section 7) is built on exactly that: each
-part is meant to be loaded alone. `tce-load` can't unload, so one boot
-can't test a part, unload, and test the next.
-
-So `TEST_ALONE` lists extensions to test alone: `qemu-test-alone`
-boots once for each, after the main test, with a disk that holds only
-what `tcz-get-deps` finds from its `.dep`, the package's own extensions
-taken from `OUT_DIR` as from a mirror (`--local`, each checked against
-its `.md5.txt`). The test script runs again, with `TCZ_ALONE` set.
-
-`make qemu-boot BOOT=... BOOT_DIR=...` is the same boot, on what the
-package names, for a test with other settings: another CPU
-(`QEMU_CPU=n270` for a dependent built with SSE2), a network
-(`QEMU_NETWORK=user`), another `TEST_SCRIPT` or `TEST_DEPS`. Both use
-one macro in `tcz.mk`, and each boot writes its own
-`DIR/<extension>/test-deps.dep`, so neither reads what `qemu-disk`
-wrote.
-
-`qemu-boot` builds nothing: it fails unless the package's extensions
-are in `OUT_DIR` with their `.md5.txt`. Every step from `tcz` on is
-phony (section 2), so `qemu-boot: check` would squash again in the
-middle of `make test`, after the main boot tested the files. A package
-calls it from its own target with `$(MAKE)`, after `qemu-test-alone`
-or `check`. A make of its own because target-specific variables
-(`dependents-test: QEMU_CPU = n270`) reach a target's prerequisites
-too: the main boot would get the extra boot's CPU.
-
-The costs:
-
-- A boot per extension: about 20 seconds for a small one, minutes for
-  one whose tree loads gcc.
-- The test script branches on `TCZ_ALONE` (or on its own script for
-  an extra boot); one that ignores it fails alone, and says on what.
-- It tests what each `.dep` brings, not the opposite: a `.dep` with a
-  line too many still passes.
-- Nothing stops a package from calling `qemu-boot` before a build of
-  this version: it boots whatever `build/out/` has. Make the target
-  depend on `check` or later.
-- `QEMU_RECORD` isn't supported in these boots.
-
-## 29. Files, screenshots and video out of the test
-
-The test reads a GUI program's result from its pictures, and its own
-files, so the guest needs a way out other than text.
-
-- **`$TCZ_ARTIFACTS`**, `/mnt/sda/artifacts/` on the test disk. After
-  every run, `tcz-qemu` copies it out of the image with `debugfs
-  rdump` into `build/qemu-artifacts/`: any file, no root, no encoding.
-  On a failure too: a failed test's screenshots are the ones you need.
-- **`guest/tcz-x.sh`**: Xvesa on a black background, screenshots with
-  `imlib2_grab` (Tiny Core's own `screenshot.sh` uses it), and a wait
-  for a picture that differs from the empty screen.
-- **A screendump on a timeout.** QEMU's monitor is on two named pipes,
-  which a shell writes to with `echo`. At the timeout, `screendump`
-  writes the emulated screen to `qemu-timeout.png`, then `quit` stops
-  QEMU. `tcz-qemu` keeps the time itself, since the coreutils
-  `timeout` would kill QEMU first.
-- **`QEMU_RECORD`**: a directory where `tcz-qemu` writes the screen
-  as PNGs, `QEMU_RECORD_FPS` a second, from the moment the serial log
-  shows `QEMU_RECORD_START`, with each picture's time in `frames.txt`
-  and each `== ` line's in `chapters.txt`. `make qemu-video` records
-  `qemu-test` and gives the pictures to `tcz-video`, which makes
-  `build/qemu-video.mp4` with ffmpeg: each picture shown for as long
-  as it lasted, all padded to the largest size (the screen changes
-  size when X starts), the `== ` lines as chapters. The pictures come
-  from the monitor, so they need nothing in the guest, and the times
-  from the one place that has both the monitor and the serial log.
-- **`QEMU_VIDEO_END` and `QEMU_VIDEO_CROP`**: what the video shows of
-  the recording, chosen when it's made (`tcz-video --end`, `--crop`),
-  not when it's recorded. The frames after the end are the ones to look
-  at when the last checks fail, and another end or another size is
-  tried in seconds, without a boot. It also leaves `tcz-qemu`, shared
-  with core-kit (section 34), as it is.
-- **A recording of the boot opens with a chapter named `boot`**, which
-  takes in the sections of less than 1.5 s that follow it. `run.sh`'s
-  first lines reach the serial log through `tail -f`, which reads once a
-  second: all together, or in two lots. Without this, two packages
-  recorded the same way had different first chapters (`machine`, or the
-  script's own), and which one was luck.
-- **`TEST_SCRIPT`**: the script the guest runs, `test/run.sh` by
-  default, so a demo or a slower walk runs without editing `run.sh`
-  (`make qemu-video TEST_SCRIPT=test/tour.sh`). A setting, not an
-  argument to a new target: every target that boots takes it alike.
-- **`TEST_LOAD=no`**: `run.sh` loads nothing, and the script loads the
-  extensions from `/mnt/sda/extensions/`. `run.sh` writes to the
-  serial log, so its tce-load lines never reach the screen, and a
-  recording of what a person sees (the boot, then tce-load typed at
-  tty1's prompt with `tcz-keys.sh`, then the program) needs the
-  script to do the loading. A setting, like `TEST_SCRIPT`, so every
-  boot takes it; the disk and the names in `tcz-test.env` stay the
-  same. The library check is left out with it: it reads what's
-  loaded, and nothing is yet.
-
-The guest's output goes straight to `output.txt`, copied to the
-console by `tail -f`, not through a pipe, which a background program
-would hold open until the timeout. When the test ends, what `tc` left
-running is killed, and `tcz-qemu` reads the last `exit status: N`
-line.
-
-The costs:
-
-- `tcz-x.sh` starts Xvesa. On another X server, start it yourself;
-  the screenshot and the wait work on any (the wait falls back to a
-  size, 10 KB, without the empty screen to compare to).
-- A `sync` after each screenshot, so a hang doesn't lose it. After a
-  timeout, other files may come back incomplete: the machine is
-  stopped, not shut down.
-- A program the test leaves running is killed, not asked to stop: a
-  test that checks how a program exits stops it itself.
-- Recording stops the guest about 5 ms a picture while QEMU writes it,
-  so a test with tight timings may need a lower `QEMU_RECORD_FPS`, and
-  the pictures are as many as the test is long. Without ffmpeg the
-  pictures are kept and `make qemu-video` says so. QEMU before 7.1 has
-  no PNG screendump: `tcz-qemu` asks for PPM.
-- The kit doesn't put screenshots in `release/`: copy the ones worth
-  showing into the repository.
-
-## 30. Typing into the test: X and the console
-
-The guest's script stays in charge of the test, and asks for keys and
-clicks itself, so a test is one script, not a guest script and a host
-script kept in step by waiting for text.
-
-**On X, `xkeys`**, compiled in a package's image from the kit's
-`xkeys.c`, sends events to a window: keys with modifiers
-(`Control+d`, `Shift+Tab`; a keysym on its key's shifted level gets
-Shift by itself), `text:TEXT` (one key per character, `\n` as Return),
-`click:X,Y[:BUTTON]`, `move:X,Y`, and `down:`/`up:` for a drag. The
-pointer is warped to the position first, so a program that asks X
-where it is gets the event's answer, and every event's state carries
-the modifiers and buttons held, as an X server's would. A window that
-closes on the last key (Escape that quits) isn't an error. A key the
-keymap doesn't have is skipped and counted, and xkeys exits with 1
-after the rest. `make check` tests it on Xvfb and on Xvesa in QEMU.
-
-**On the console, `guest/tcz-keys.sh`**: `tcz_type`, `tcz_keys` and
-`tcz_screendump` are requests on the guest's second serial port,
-which `tcz-qemu` wires to two named pipes. It types each key with
-QMP's `send-key` (the emulated PS/2 keyboard itself, so the kernel
-sees what a person's typing would give it, in every keyboard mode, key
-codes included), reads QEMU's answer, and answers `ok` or QEMU's error
-once the keys are done, so the guest waits exactly as long as the
-typing takes, and a key QEMU refuses fails the request. `screendump`
-writes the framebuffer into the artifacts, whoever drew it. QMP, not
-the HMP monitor, because QMP answers each command once in a format,
-where HMP echoes the command with terminal escapes; HMP stays for
-`screendump`, whose answers aren't needed.
-
-Not the other ways in: uinput in the guest needs a compiled tool and a
-module; TIOCSTI is off by default since Linux 6.2 and pushes
-characters, not key presses; and answers on the first serial port
-would mix with the test's output.
-
-**One table of key names, `lib/keys.tsv`**: X and QEMU name some keys
-differently (`Return` and `ret`, `Prior` and `pgup`). The table holds
-those, X's name then QEMU's, read by awk on the host and C in the
-guest, so a test uses either name with either tool. A file, not a list
-in each program, because two lists drift, and xkeys is compiled in the
-package's image while the table travels with the kit's guest files.
-
-The costs:
-
-- xkeys sends events to the window: a program that grabs the pointer
-  or reads XInput2 may not see them, and text goes through the keymap,
-  not an input method.
-- Console text is typed as ASCII on a US keyboard (QEMU's key names
-  are a US keyboard's); anything else is refused before anything is
-  typed, so a half-typed command never runs.
-- One more serial port in every test boot, which costs nothing.
-
-## 31. Several guests on one network
-
-`make qemu-test-peers` boots `QEMU_PEERS` guests (2 by default, up to
-200) running `PEERS_TEST_SCRIPT`, and fails if one does, so a program
-that talks to another machine is tested through a network card, not
-`127.0.0.1`.
-
-- **A multicast socket network on loopback** (`-nic
-  socket,mcast=...,localaddr=127.0.0.1`): each guest's card sends its
-  frames to the group and gets everyone else's, a hub with any number
-  of ports. The group and port are random per run, so two runs don't
-  share a wire. No root, no bridge, no tap, nothing outside the host.
-  Not `-netdev socket,listen=`/`connect=` or unicast `dgram`: those
-  join exactly two guests. Not `-netdev user` on each: each guest gets
-  its own NAT and they can't reach each other.
-- **Static addresses**, `10.0.50.N/24` and `fd50::N/64` (private
-  ranges), from the kernel's command line, with `nodhcp` so Tiny Core
-  doesn't wait for a DHCP server. A test names a machine by its number.
-- **A barrier, not sleeps**: `tcz_peers_wait NAME` waits until every
-  guest has reached it, or fails when a guest's test has ended. Guests
-  boot at different speeds; a sleep long enough on one machine is too
-  short on another.
-- `guest/run.sh` pings every other guest at every address before the
-  package's script, so a broken network fails in the kit's lines.
-
-With `PEERS_TEST_SCRIPT` set, `make test` and the release run it too.
-
-`make qemu-video-peers` records them and makes one video, the screens
-side by side. The recordings begin up to a second apart, each when its
-own serial log shows `QEMU_RECORD_START`, so putting them side by side
-from their beginnings can show a move arriving before it was made.
-`tcz-video` puts them on one clock by the dates of their first frames'
-files: the same host wrote them all, the moment QEMU took the picture.
-The dates are already there, where a file with the time of each
-recording's beginning would be one more thing for `tcz-qemu` to write
-and for core-kit to share.
-
-The costs: frames copied without their dates lose the common clock, and
-nothing can tell, unless the recordings no longer overlap; IPv6 needs `ipv6-netfilter-KERNEL.tcz` in `TEST_DEPS`
-(without it, IPv4 only); each guest is a full boot, in RAM and time.
-
-## 32. Sound in the test, and kernel module extensions
-
-`QEMU_AUDIO = wav` gives the guest an AC97 card, which the official
-kernel's `snd-intel8x0` drives, and QEMU writes what the guest plays to
-a WAV on the host (`build/qemu-audio.wav`, and one per alone boot).
-`tcz-wav-check` reads it (od and awk), takes the data to the end of
-the file if QEMU left the sizes at 0, and counts the 10 ms windows
-above a threshold; it fails on silence or less than `--min-seconds`.
-A package runs it in a target after the QEMU test
-(writing-a-package.md, "More checks").
-
-Sound needs `alsa.tcz`, whose tree reaches a kernel module extension,
+`alsa.tcz`'s tree reaches a kernel module extension,
 `alsa-modules-KERNEL.tcz`. `tce-load` puts `uname -r` for `KERNEL`;
 the test boots one known kernel, so `tcz-get-deps` and `tcz-scan-deps`
 put `TC_KERNEL_RELEASE` (section 5), from every call in `tcz.mk`. The
 `.dep` files copied keep `KERNEL`: `tce-load` replaces it in the
 guest.
 
-The costs: the WAV proves the program played into ALSA and QEMU's
-AC97, not that a real machine's sound chip and driver would.
-`TC_KERNEL_RELEASE` is one more value to change with the kernel's pin.
+The cost: `TC_KERNEL_RELEASE` is one more value to change with the kernel's pin.
 
 A package of module extensions for another kernel (kernel-modules-tcz,
 for millicore's `7.3.9-millicore`) boots that kernel instead:
 `TC_BOOT_SOURCES` names a file of pinned downloads, a kernel and the
 pieces of its root filesystem, and `make tinycore` gets them with
-`tcz-get-boot` instead of the official two (testing-in-qemu.md,
-"Another system"). Why a file, not two more pins: such a system ships
+`tcz-get-boot` instead of the official two (tiny-core-files.md). Why a file, not two more pins: such a system ships
 its root filesystem in pieces (millicore: `rootfs.gz` and
 `modules.gz`), each published and checked on its own, and core-kit's
 `sources.txt` format already says "this file, these bytes, from these
@@ -1218,7 +915,7 @@ to Tiny Core 17.1, whose mirror still serves every other extension.
 
 linic's code in the kit is under the GPL-2.0-or-later. Most of what
 the kit sits next to is GPL-2.0: Tiny Core's scripts, busybox, the
-kernel, and core-kit, which shares eight files with the kit (section
+kernel, and core-kit, which shares five files with the kit (section
 34). "Or later" keeps code under the GPL-3.0 usable with it.
 
 Each file says its licence and copyright in its first lines, in the
@@ -1230,9 +927,7 @@ The files that can't carry a comment, or whose comment Tiny Core's
 tools would read as data (a `.dep` line, an `.info` field, a change
 log line), are covered by `REUSE.toml`. The licence texts are in
 `LICENSES/`; `LICENSE` holds the GPL-2.0's, which is the file GitLab
-reads to name the project's licence. `guest/inittab-serial` is Tiny
-Core's own file with one line added, so it keeps Tiny Core's licence,
-GPL-2.0-only, and both copyright lines.
+reads to name the project's licence.
 
 `make lint` runs `reuse lint` (section 26), so a file without a
 header, or a licence named without its text, stops a release.
@@ -1248,24 +943,23 @@ build machine; two header lines in every new file.
 ## 34. The files shared with core-kit are core-kit's
 
 core-kit (https://gitlab.com/linichotmailca/core-kit) builds Tiny
-Core's `core.gz` from pieces, and needs eight of the kit's files: five
-scripts (`tcz-changelog`, `tcz-fetch`, `tcz-git`, `tcz-qemu`,
-`tcz-scan-sse`), `lib/common.sh`, and the guest's `bootlocal.sh` and
-`inittab-serial`. Both kits keep a copy, and core-kit's is the
-reference: the eight here are core-kit's byte for byte, a fix is made
+Core's `core.gz` from pieces, and needs five of the kit's files: four
+scripts (`tcz-changelog`, `tcz-fetch`, `tcz-git`, `tcz-scan-sse`) and
+`lib/common.sh`. Both kits keep a copy, and core-kit's is the
+reference: the five here are core-kit's byte for byte, a fix is made
 in core-kit first and copied here, and they keep tcz-kit's names
 (`tcz-*`), which every caller in both kits uses.
 
 Why not one copy: core-kit is a submodule of every piece. With tcz-kit
 as core-kit's submodule, every piece's clone would need submodules two
 levels deep, carry all of tcz-kit (its packaging of extensions
-included) for eight files, and get a fix only after two submodules
+included) for five files, and get a fix only after two submodules
 moved (core-kit's decisions.md, 2).
 
 A shared file's comments name no section of either kit's
 `decisions.md`: a number means one thing in one kit and another in the
 other. `tests/shared/run.sh` (`make shared-test`, in `make check`)
-compares the eight with a core-kit clone next to the kit
+compares the five with a core-kit clone next to the kit
 (`CORE_KIT_DIR`, `../core-kit` by default), byte for byte and by the
 executable bit; without a clone it says it compared nothing, and
 `REQUIRE_CORE_KIT=yes` makes that an error.
@@ -1279,8 +973,7 @@ they differ from core-kit's only in their names and in what their
 comments say about who runs them.
 
 The costs: a fix to a shared file waits for core-kit; the copies carry
-uses only one kit has (tcz-qemu's keys, peers and recording are
-tcz-kit's; tcz-git's `git:COMMIT` lines for `core-fetch` are
+uses only one kit has (tcz-git's `git:COMMIT` lines for `core-fetch` are
 core-kit's, its `list` tcz-kit's); the check needs a core-kit clone
 at the commit it compares with.
 
@@ -1401,3 +1094,28 @@ GitHub doesn't.
 The costs: the two pushes come one after the other, so the hosts
 differ for a moment, or until the next run when one refuses; glab and
 gh on the machine that creates the projects; two sign-ins for git.
+
+## 38. Loading an extension is the package's own test
+
+The kit makes an extension and checks its files. It doesn't boot a Tiny
+Core to load them. A package does that with a target of its own, named in
+`RELEASE_TESTS`, and any tool that can take a folder of `.tcz` files.
+
+Why apart: how to run a Tiny Core (an emulated PC, a spare laptop, a
+virtual machine) has nothing to do with how a `.tcz` is made. With the two
+in one repository, whoever wants one has to read past the other, and a
+change in one moves every package to a new version of both.
+
+What a test gets from the kit:
+
+- **`$(OUT_DIR)`**, after `make check`: each `.tcz` with its `.dep` and
+  `.md5.txt`.
+- **`make tinycore`** and `$(TC_CACHE)`: the kernel and `core.gz` that the
+  package is for, checked. `deps-scan` needs them anyway.
+- **`$(call tcz_get_deps,...)`**: the extensions that `.dep` files lead to.
+- **`TCZ_CPU`**, the oldest processor that the programs run on.
+
+The costs: each package says how it's tested, in a few lines of its
+Makefile. And the kit's own `make check` ends with a package that is right
+by the rules, not one that was loaded: a package's test is the first to
+see a mistake that only `tce-load` notices.

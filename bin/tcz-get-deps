@@ -5,8 +5,8 @@
 ##################################################################
 # Download, from Tiny Core's mirrors, every extension the package's
 # extensions depend on, directly or not, and copy them to DEST_DIR
-# next to the package's own .tcz files, so tce-load can load them
-# with no network (tcz-qemu's emulated machine has none).
+# next to the package's own .tcz files: tcz-scan-deps reads them
+# there, and tce-load can load them from there with no network.
 #
 # How tce-load finds dependencies: "tce-load -i DIR/gh.tcz" reads
 # DIR/gh.tcz.dep, loads each extension it names from DIR first,
@@ -58,7 +58,7 @@
 # Kernel module extensions: a .dep names them NAME-KERNEL.tcz, and
 # tce-load puts the running kernel's release (uname -r) for KERNEL.
 # --kernel RELEASE does the same here (tcz.mk passes
-# TC_KERNEL_RELEASE, the release of the kernel qemu-test boots), so
+# TC_KERNEL_RELEASE), so
 # alsa-modules-KERNEL.tcz is downloaded as
 # alsa-modules-6.18.35-tinycore.tcz. The .dep files copied keep KERNEL:
 # tce-load replaces it in the guest. The mirror's .tree files already
@@ -73,7 +73,7 @@
 # Two kinds of extensions don't come from the mirror:
 #
 #   - Those already in DEST_DIR are taken as given: the package's own,
-#     which tcz.mk's qemu-disk step copies there first. That's how a
+#     which tcz.mk's deps-scan step copies there first. That's how a
 #     package's extensions can depend on each other (foo-dev.tcz.dep
 #     naming foo.tcz). Their .dep file, next to them, says what else
 #     they need.

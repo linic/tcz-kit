@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: 2026 linic <linic@hotmail.ca>
 
 ##################################################################
-# The eight files tcz-kit shares with core-kit are core-kit's copies
+# The five files tcz-kit shares with core-kit are core-kit's copies
 # (docs/decisions.md, 34): this checks they still are, byte for byte
 # and by the executable bit, against a core-kit clone. A fix made
 # here and not in core-kit shows as a difference, printed as
@@ -20,8 +20,8 @@
 
 set -eu
 
-# The eight, as both kits name them.
-SHARED="bin/tcz-changelog bin/tcz-fetch bin/tcz-git bin/tcz-qemu bin/tcz-scan-sse lib/common.sh guest/bootlocal.sh guest/inittab-serial"
+# The five, as both kits name them.
+SHARED="bin/tcz-changelog bin/tcz-fetch bin/tcz-git bin/tcz-scan-sse lib/common.sh"
 
 here=$(pwd)
 [ -f "$here/tcz.mk" ] || { echo "shared-test: run it from tcz-kit's root" >&2; exit 1; }
@@ -66,4 +66,4 @@ if [ "$problems" -ne 0 ]; then
   echo "shared-test: $problems difference(s) with core-kit $commit. Fix them in core-kit, then copy the files (CLAUDE.md)."
   exit 1
 fi
-echo "shared-test: ok: the eight shared files are core-kit $commit's, byte for byte"
+echo "shared-test: ok: the five shared files are core-kit $commit's, byte for byte"

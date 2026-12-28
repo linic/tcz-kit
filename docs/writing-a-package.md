@@ -187,9 +187,8 @@ Xlib libGL instead, which needs no GLX from the server.
   variant's directory. The official program can bring a big tree:
   `mesa-demos`, for `glxinfo` and `glxgears`, brings Xorg-7.7-3d, all
   of 17.x's Mesa and LLVM, 72 extensions and about 70 MB, and adds
-  about 5 minutes to each QEMU test. It still fits in the test's 96 MB,
-  since mounted extensions cost little RAM. It's a cost of the test
-  only, and loading the official extension too shows that the two load
+  about 5 minutes to a test on an emulated 486. Mounted extensions cost
+  little RAM. It's a cost of the test only, and loading the official extension too shows that the two load
   side by side. Check what such a program prints, not only its exit
   status: `glxinfo` exits with 0 when it finds no GLX visual.
 - Its name is its own, so `tce-update` leaves it alone. It's published
@@ -256,7 +255,7 @@ below).
 - Each part's `.dep` must be complete on its own, the other parts it
   needs included, since people load parts alone. The meta extension
   loads them all, so the main test can't see a missing line: test each
-  part alone too (`TEST_ALONE`, section 5).
+  part alone too (section 5).
 - The meta extension's `.dep` lists every part, even one that another
   part brings: it's the list of what the replacement is. Not `-doc`:
   Tiny Core's extensions never bring their own documentation.
@@ -277,18 +276,16 @@ below).
 
 What the kit checks by default is what Tiny Core asks of an x86
 extension: an i486 (its wiki says `-march=i486`, and a higher `-march`
-isn't OK). The QEMU test runs on QEMU's `486`, and `tcz-scan-sse`
+isn't OK). `tcz-scan-sse`
 flags what an i486 lacks: the Pentium's `cmpxchg8b`, `cpuid` and
 `rdtsc`, the Pentium Pro's `cmov` and `fucomi` and the long `nopw`
 compilers pad with, MMX, and SSE. `--cpu i586` (an original Pentium)
 and `--cpu pentium2` (the ThinkPad 560Z's CPU) are lower bars, for a
 package that can't meet the first. Say it once, in `config.mk`:
-`TCZ_CPU = pentium2` sets both the QEMU test's CPU (`QEMU_CPU`,
-QEMU's `pentium2`) and `$(TCZ_SCAN_SSE)`, `tcz-scan-sse --cpu
-pentium2`, for the package's scan line. The scan level and the QEMU CPU are separate settings
-under it: a package that sets only one of them (`--cpu i586` on its
-scan line, no `QEMU_CPU`) is scanned at one level and tested on
-another. Go (stock) can't: `fucomi` in
+`TCZ_CPU = pentium2` sets `$(TCZ_SCAN_SSE)`, `tcz-scan-sse --cpu
+pentium2`, for the package's scan line. A test on
+an emulated computer can take its processor from `TCZ_CPU` too, so that
+the two agree. Go (stock) can't: `fucomi` in
 `math.Hypot` even with `GO386=softfloat`, and, as gh-tcz's scan shows, the
 runtime's MMX check and the atomics, so gh-tcz and glab-tcz can't pass the
 i486 or the i586 level: they run on a Pentium II and newer, as tested,
@@ -691,7 +688,7 @@ compile step instead, and where to compile is the package's choice:
   `VERSION` the same: 1991-tcz's Makefile checks it before `stage`.
 
 Either way, the compiler's target CPU decides where the program runs:
-check with `tcz-scan-sse` and the QEMU test.
+check with `tcz-scan-sse`, and with a test on such a CPU.
 
 **C and C++ compiled inside Tiny Core need no CPU flags.** Tiny Core
 17.1's gcc (15.2.0, what `tce-load -wi gcc` or `compiletc` brings) is
@@ -870,8 +867,8 @@ build stops if the last line doesn't end with `VERSION`.
 
 If an extension needs others, list them in `info/<extension>.tcz.dep`,
 one per line, nothing else on the line. Only list what it really
-needs; the QEMU test's library check tells you if something is
-missing.
+needs. A test that loads the extension on a plain Tiny Core, and runs
+`ldd` on its programs, tells you if something is missing.
 
 A replacement for an official extension says so first in its
 Comments: which official extension and version it replaces, and what's
@@ -917,178 +914,66 @@ extension and version its files come from, unchanged, and that it
 replaces nothing; its files are the official maker's build, so keep
 them in `Extension_by` and add yourself.
 
-## 5. test/run.sh: the package's test
+## 5. The package's own test
 
-It runs inside Tiny Core, as user `tc`, after the extensions and
-their dependencies are loaded. Its exit status is the result. Busybox
-ash, no bash; write under `/tmp` or `$HOME`, and what you'll want to
-see afterwards (screenshots, a program's log) in `$TCZ_ARTIFACTS`,
-which comes back to `build/qemu-artifacts/` after every run, failed
-ones included. `TCZ_NAME`, `TCZ_VERSION` and `TCZ_EXTENSIONS` are set
-too.
+`make check` says that the files follow Tiny Core's rules. It doesn't load
+them. Whether the extension loads, finds its libraries and works is for a
+test of yours, in a running Tiny Core: an emulated PC, a spare computer, a
+virtual machine. The kit has no part in how that runs.
 
-```sh
-#!/bin/sh
-set -u
-[ "$(command -v foo)" = /usr/local/bin/foo ] || { echo "FAILED: not installed"; exit 1; }
-foo --version | grep -q "$TCZ_VERSION" || { echo "FAILED: version"; exit 1; }
-echo "ok: foo $TCZ_VERSION runs"
-```
-
-Test what a person would do with it, offline. gh-tcz's
-`test/run.sh` shows more: one subshell per check, a TLS server on the
-same machine, memory use. For memory, read `VmHWM` in
-`/proc/PID/status` (gurk-tcz's does, every half second while the
-program runs), not `time -v`: Tiny Core 17.1's busybox (1.36.1) reports
-"Maximum resident set size" 4 times too big (for `dd bs=16M count=1`,
-which fills a 16 MB buffer, 72944 kB in QEMU), apparently taking
-`ru_maxrss`, which Linux gives in kilobytes, for a number of 4 KB pages.
-
-When the test needs something the package doesn't, such as an X
-server to start a graphical program on, or a tool to take
-screenshots, list those extensions in `config.mk`:
+It needs to know one thing, which make targets have to pass before a
+release:
 
 ```make
-TEST_DEPS = Xvesa imlib2-bin
+# config.mk
+RELEASE_TESTS = test
 ```
-
-They're put on the test disk with their dependencies and loaded after
-the package's own extensions, so a missing line in the package's
-`.dep` still shows. Check that they list their own dependencies, and
-that they work where you use them. In 17.x, `xorg-server.tcz` doesn't
-list the `libGL` and `xkeyboard-config` its Xvfb needs, and xdotool
-dies with "Segmentation fault" on Xvesa, at every command: the kit's
-`test-tools/xkeys.c` presses keys instead (below). Xvesa, Tiny Core's
-default X server,
-runs without a screen in QEMU, and imlib2_grab takes screenshots of
-it (below). Xvesa's tree already brings `imlib2-bin` (through
-`Xprogs`), so naming it too only says why it's there.
-
-When the test needs a file the build makes, such as a program compiled
-for the test only (libgl-xlib-tcz's `gl-check`, ultimate-stunts-tcz's
-`xkeys`), list it in `TEST_FILES`. `qemu-disk` copies it next to
-`test/run.sh`, after `test/`'s own files, so the test finds it in its
-own directory. Each needs a rule that makes it; for a file an earlier
-step makes, a line naming that step is enough:
 
 ```make
-TEST_FILES = $(BUILD_DIR)/compile/test-tools/xkeys     # config.mk
-
-# Makefile: the compile step's own file target makes it too.
-$(BUILD_DIR)/compile/test-tools/xkeys: $(BUILD_DIR)/compile/bin/foo
+# Makefile
+.PHONY: test
+test: check
+	tools/try-in-tiny-core.sh $(OUT_DIR)/foo.tcz
 ```
 
-The example package uses it for a file it derives from its startup
-script.
+- **It starts from `check`**, so what is tested is what was just built.
+- **`$(OUT_DIR)`** (`build/out/`) then has each `.tcz` with its `.dep` and
+  `.md5.txt`.
+- **`.PHONY`** is required. Your repository probably has a folder `test/`,
+  and without `.PHONY` make says that "test" is up to date and runs
+  nothing. The release stops if it's missing.
+- **More than one** is fine: `RELEASE_TESTS = test audio-check`.
+- **`RELEASE_TESTS = none`** releases what only the kit has checked.
+- Set it in `config.mk`, before `tcz.mk` is included. If it isn't set,
+  `make` builds nothing and says so.
 
-**Pressing keys: the kit's `xkeys`.** `test-tools/xkeys.c` finds a
-window by its name and sends it keys, with nothing but Xlib, and
-without a window manager (it gives the window the focus first): `xkeys
-"WINDOW NAME" Escape Return Up:1500`, where `:1500` holds a key for
-1.5 s, for a game that reads which keys are down rather than key
-presses. Modifiers go before the key (`Control+d`, `Shift+Tab`,
-`Alt+x`); a keysym on its key's shifted level gets Shift by itself
-(`A`, `greater`, `colon`, `plus` on a US keyboard). A key that closes
-the window (Escape that quits) doesn't print the BadWindow of its
-release; a key sent after the window is gone is an error.
-`text:TEXT` types a string, a key a character, with Shift where a
-character needs it: `xkeys -d 400 foo "text:cargate --open mars"
-Return` (`-c` sets the pause between characters, 100 ms). The mouse:
-`click:X,Y`, `click:X,Y:3` (the right button), `Control+click:X,Y`,
-`move:X,Y`, and `down:X,Y`, `move:`s, `up:X,Y` for a drag, X and Y in
-the window from its top left corner. QEMU's key names work too (`ret`,
-`esc`, `ctrl-d`), from the kit's `lib/keys.tsv`, so a test with a
-console part and an X part can name keys one way. Its comment has the
-rest. Compile it in the package's image, which needs `libX11-dev`, with the package's programs:
+What a test can take from the kit, if it wants to:
 
-```dockerfile
-# .dockerignore: !kit/test-tools/xkeys.c
-COPY --chown=tc:staff kit/test-tools/xkeys.c /home/tc/src/
-RUN gcc -O2 -Wall -o /home/tc/out/test-tools/xkeys /home/tc/src/xkeys.c -lX11
-```
+| From | What |
+|---|---|
+| `$(TC_CACHE)/vmlinuz`, `core.gz` | the Tiny Core that the package is for, after `make tinycore` |
+| `$(call tcz_get_deps,DIR,FILES)` | in DIR, every extension that the `.dep` files FILES lead to |
+| `TCZ_CPU` | the oldest processor that the programs run on |
+| `LOCAL_DEP_DIRS` | your folders with extensions that Tiny Core doesn't have |
 
-and list the program in `TEST_FILES`, as above. crispy-doom-tcz uses it
-(since its move to kit 25); ultimate-stunts-tcz still had its own copy,
-the same code, in its last bundle (kit 12).
+What is worth testing:
 
-**A program on the console: keys from outside.** For a program that
-draws on the framebuffer or a virtual terminal, which X's xkeys can't
-reach, boot with a framebuffer (`QEMU_BOOTCODES = vga=788`, on the
-command line for one script or in config.mk) and source
-`/mnt/sda/tcz-keys.sh`: `tcz_type` and `tcz_keys` type at tc's shell
-on tty1 through the emulated keyboard, the program started there gets
-the next keys, and `tcz_screendump NAME` brings back QEMU's picture of
-the screen. Nothing to compile. testing-in-qemu.md, "The console".
+- What a person would do with the program, offline.
+- Each extension alone, if you make several. Loaded together, one hides
+  what the `.dep` of another forgets.
+- A replacement for an official extension with an official program that
+  depends on it.
+- Memory, for the 560Z: `VmHWM` in `/proc/PID/status`, and not `time -v`.
+  Tiny Core 17.1's busybox (1.36.1) reports "Maximum resident set size" 4
+  times too big.
 
-**A program with a GUI: screenshots.** The kit's `guest/tcz-x.sh` is
-on the test disk as `/mnt/sda/tcz-x.sh`: shell functions that start
-Xvesa and take screenshots into `$TCZ_ARTIFACTS`, so you get the
-pictures the emulated Pentium II drew in `build/qemu-artifacts/`
-(testing-in-qemu.md, "Files and screenshots from the test"). With
-`TEST_DEPS = Xvesa`, and more RAM than the 96 MB a text program
-needs (`QEMU_RAM = 160` for Tiny Core's own FLTK tools; xournalpp-tcz
-used 256):
+### What the dependencies lack: make deps-scan
 
-```sh
-here=$(pwd)                      # the test's directory: xkeys (TEST_FILES)
-# shellcheck source=/dev/null
-. /mnt/sda/tcz-x.sh
-check "Xvesa starts" tcz_start_xvesa 800x600x16
-foo > "$TCZ_ARTIFACTS/foo.log" 2>&1 &
-check "foo's window is on the screen" tcz_wait_for_picture foo-started 120
-sleep 5
-tcz_screenshot foo-window        # the picture to keep: drawn by now
-"$here/xkeys" "foo" Escape
-tcz_screenshot foo-menu
-check "the menu opened (the screen changed)" tcz_screenshots_differ foo-window foo-menu
-tcz_stop_xvesa
-```
-
-- `tcz_start_xvesa [SCREEN]` starts Xvesa on `:0` with a black
-  background (`-br`) and keeps a picture of the empty screen. 640x480
-  if not given; the 560Z's screen is 800x600, more to draw on an
-  emulated CPU.
-- `tcz_wait_for_picture NAME SECONDS` takes a screenshot every 5 s
-  until one differs from the empty screen: something was drawn. Not a
-  size: imlib2 compresses PNG so weakly that an empty 800x600 screen
-  is 6 KB, Xvesa's grey weave 10 KB, and Tiny Core's `stats` window
-  10.5 KB. What differs may not be finished drawing: take the picture
-  to keep a few seconds later, or use the next one.
-- `tcz_wait_until_still NAME SECONDS` takes a screenshot every 5 s
-  until two in a row are the same and not the empty screen: for a
-  screen that draws itself in steps (vanilla-conquer-tcz's briefing,
-  typed out letter by letter, whose OK button comes last: a key
-  pressed earlier only finishes the typing). A screen that keeps
-  moving is never still.
-- `tcz_screenshot NAME` and `tcz_screenshots_differ A B` (it moved,
-  or a key did something).
-- Start the program with its output in a file in `$TCZ_ARTIFACTS`:
-  it stays out of the test's output, and you get it afterwards. A
-  program that buffers what it writes to a file (C's stdio, 4 KB at a
-  time) writes line by line through a pseudo-terminal: busybox
-  `script -q -c "exec foo" "$TCZ_ARTIFACTS/foo.log"` (crispy-doom-tcz).
-- What the test leaves running is stopped when it ends, so a
-  forgotten program can't keep the machine from powering off.
-- When the test hangs, `build/qemu-artifacts/qemu-timeout.png` shows
-  the screen at the timeout, taken by QEMU from outside.
-
-A picture worth showing, in the README for example, is a file to copy
-from `build/qemu-artifacts/` into the repository: the kit doesn't put
-screenshots in `release/`. Xvesa has no GLX and no XKEYBOARD
-(official-extensions.md): a program that needs either doesn't start
-on it, and its log says so.
-
-A replacement for an official extension is also tested the way
-official extensions use it: list one that depends on it in
-`TEST_DEPS`. `tcz-get-deps` never downloads an extension the package
-makes, even where that official extension's tree names it, so the test
-disk holds yours, and `tce-load` skips it as already loaded.
-
-Before the QEMU test, `make deps-scan` (which `qemu-disk` runs first)
-checks the official extensions the test loads: the package's
-dependency tree and `TEST_DEPS`', without its own extensions or your
-other packages'. Three checks, all warnings, never a failure
-(decisions.md, 21 and 22):
+`make deps-scan`, which a release runs too, checks the official
+extensions that the package loads: its dependency tree, without its own
+extensions or your other packages'. If your test loads more, an X server
+for instance, name them: `DEPS_SCAN_EXTRA = Xvesa`. Three checks, all
+warnings, never a failure (decisions.md, 21 and 22):
 
 - Instructions an i486 lacks (`DEPS_SCAN_CPU`). Official
   extensions are stripped, so it counts by mnemonic (`tcz-scan-sse
@@ -1099,8 +984,8 @@ other packages'. Three checks, all warnings, never a failure
 - Libraries an extension's files need that neither it, nor its tree,
   nor `core.gz` has, with the extension that has each: python3.14's
   `pyexpat` needs `libexpat.so.1`, from `expat2.tcz`, which its `.dep`
-  doesn't bring. The QEMU test's library check sees the same gaps, if
-  the rest of what's loaded doesn't fill them.
+  doesn't bring. Loading it shows the same gap, if the rest of what's
+  loaded doesn't fill it.
 - Extensions a tree names that the mirror doesn't have. Here
   `tcz-get-deps` has already stopped at the first one, saying which
   `.dep` names it.
@@ -1123,44 +1008,6 @@ mirror's indexes:
 make tc-report REPORT_TCZ="SDL2 sdl2_mixer-dev"   # build/tc-report/*.tcz.md
 ```
 
-The test's serial console goes to `build/qemu-serial.log`, kept after
-the run: `tail -f` it to follow a long test.
-
-**Testing an extension alone.** The test loads every extension the
-package makes, one after another, so an extension whose `.dep` forgets
-another of the package's still passes: the other one was loaded
-anyway. A meta extension loaded first hides that completely. List the
-extensions that people load on their own in `TEST_ALONE`:
-
-```make
-TEST_ALONE = rustc cargo
-```
-
-After the main test, `make qemu-test-alone` boots once more for each,
-with a disk of its own (`build/qemu-alone/<extension>/`): that
-extension, what its `.dep` brings (the package's other extensions too,
-from `build/out/`, checked against their `.md5.txt`, the way tce-load
-finds them), and `TEST_DEPS`. `test/run.sh` runs with `TCZ_ALONE` set
-to the extension (empty in the main test), and `TCZ_EXTENSIONS` set to
-it alone, so it can skip what needs the rest and check that the rest
-isn't there:
-
-```sh
-if [ -n "$TCZ_ALONE" ]; then
-  check "rust-doc isn't loaded" [ ! -e /usr/local/tce.installed/rust-doc ]
-fi
-```
-
-Each boot costs what the main test costs; the example tests one
-extension alone (about 20 seconds). `make` (the release) runs them.
-
-**One more boot, with other settings.** For a test the main boot
-can't be (another CPU, a network, an official dependent in
-`TEST_DEPS`, another script), `make qemu-boot BOOT=EXTENSION` boots
-what's built once more, as an alone boot, with the command line's
-settings, and builds nothing. testing-in-qemu.md, "One more boot",
-has the Makefile target to add.
-
 ## 6. The first build
 
 ```sh
@@ -1172,27 +1019,11 @@ Check that hash against the one upstream publishes, put it in
 
 ```sh
 make check       # build, the static checks and shellcheck: quick
-make qemu-test   # + the test in Tiny Core
+make test        # your own test
 make             # all of it, then release/1.2.3/
 ```
 
-`make qemu-shell` gives you the same Tiny Core interactively when a
-test fails and you want to look around.
-
 ## Optional pieces
-
-**Machines that talk to each other.** A package whose program talks
-over the network (a game's multiplayer, a client and its server) can
-test it between real guests: `PEERS_TEST_SCRIPT = test/peers.sh` in
-config.mk (or on the command line, for one run) runs that script on
-`QEMU_PEERS` guests (2) on one emulated Ethernet, guest N at
-`10.0.50.N`, and `fd50::N` with `ipv6-netfilter-$(TC_KERNEL_RELEASE)`
-in `TEST_DEPS`. The script reads `TCZ_PEER` to know which machine it
-is, names the others with `tcz_peer_ipv4 N` and keeps in step with
-`tcz_peers_wait NAME`, from `/mnt/sda/tcz-peers.sh`.
-testing-in-qemu.md, "Several machines", has an example and the
-guidelines; 1991-tcz's test/peers.sh is a real one. `make
-qemu-video-peers` makes one video of their screens, side by side.
 
 **A startup script.** Stage it as `usr/local/tce.installed/<extension>`;
 the kit gives it the owner and mode Tiny Core wants. It runs as root,
@@ -1223,7 +1054,7 @@ sse-check: compile
 ```
 
 with `TCZ_CPU = pentium2` in its `config.mk`: `$(TCZ_SCAN_SSE)` is
-`tcz-scan-sse --cpu pentium2`, and the QEMU test boots a Pentium II.
+`tcz-scan-sse --cpu pentium2`.
 
 protoc-tcz is built with `-march=i486` (the kit's default scan is an
 i486) and scans with no allowlist; it was `--cpu i586` before, when it
@@ -1234,30 +1065,6 @@ check: sse-check
 sse-check: $(PROTOC)
 	$(TCZ_KIT)/bin/tcz-scan-sse $(BUILD_DIR)/compile/protoc.symbols
 ```
-
-A check of what the QEMU test left goes after it the same way, and
-`make test` and `make release` run it (tidepool-tcz's, for the sound
-the guest played, `QEMU_AUDIO = wav`; testing-in-qemu.md):
-
-```make
-.PHONY: audio-check
-audio-check: qemu-test
-	$(TCZ_KIT)/bin/tcz-wav-check --min-seconds 1 $(QEMU_AUDIO_WAV)
-test release: audio-check
-```
-
-`audio-check: qemu-test` keeps it after the boot, with `make -j` too;
-a failed check stops the release. With `TEST_ALONE`, each alone boot
-plays too, into its own `$(QEMU_ALONE_DIR)/NAME/audio.wav`: check
-those after `qemu-test-alone` (modemsim-tcz checks both):
-
-```make
-audio-check: qemu-test qemu-test-alone
-	$(TCZ_KIT)/bin/tcz-wav-check --min-seconds 1 $(QEMU_AUDIO_WAV)
-	$(foreach ext,$(TEST_ALONE),$(TCZ_KIT)/bin/tcz-wav-check --min-seconds 1 $(QEMU_ALONE_DIR)/$(ext)/audio.wav &&) true
-```
-
-(one file a call: tcz-wav-check takes one.)
 
 A Rust program (or a C one with a runtime CPU check) has `cpuid` in
 the code that asks the CPU what it has. Rust's names have a hash in
@@ -1530,11 +1337,13 @@ tcz-push: ok: https://github.com/linic/foo-tcz has main at 685e938...
   never forces. GitHub takes `git push --force` and GitLab, by default,
   refuses it on a project's default branch, which leaves the two
   different until GitLab's branch protection allows it.
-- **The kit's commit** must be on the kit's server first, or the push
-  stops: whoever cloned the package couldn't fetch its `kit/`.
+- **A submodule's commit**, the kit's first of all, must be on its server
+  before the package, or the push stops: whoever cloned the package
+  couldn't fetch it.
 
-A repository without a `config.mk`, the kit itself for one, uses the
-script directly: `bin/tcz-push GITLAB_URL GITHUB_URL`, with `--create`
+The kit pushes itself the same way, with a `config.mk`
+that has only the two addresses. Any other repository can use the script
+directly: `bin/tcz-push GITLAB_URL GITHUB_URL`, with `--create`
 before the addresses to create them. A package whose `kit/` is older
 than this uses a newer kit's: `make KIT=../tcz-kit push`.
 
@@ -1544,6 +1353,14 @@ To move a package to a newer kit:
 
 - `git -C kit fetch` and `git -C kit checkout` the new kit's commit,
   then `make check`, and commit the submodule's move.
+- From a kit before 0.3.0: that kit also booted Tiny Core on an emulated
+  PC (its `make test`, and the settings `TEST_*`, `QEMU_*` and `PEERS_*`).
+  This one makes and checks extensions, and leaves that to the package.
+  So the package needs a test of its own, from another tool, and says so in
+  `RELEASE_TESTS` (section 5): without it, `make` stops before it builds
+  anything. What the old settings did here is `DEPS_SCAN_EXTRA`, the
+  extensions that `TEST_DEPS` added to `make deps-scan`. The programs
+  that such a test needs on the build machine go in `HOST_PACKAGES`.
 - The kit's commit must be one the kit's repository has. The kit's
   history before 0.1.1 (December 2026) was on GitHub, and GitLab's
   starts again, squashed: a package pinned to an older commit
@@ -1588,23 +1405,12 @@ To move a package to a newer kit:
   build arguments (section 3), then `make compare-bases` before
   releasing. A Rust package compiles in rust-i486's image and isn't
   compared until rust-i486 is published on both images.
-- Defaults that moved since the GitHub kit: the QEMU test boots QEMU's
-  `486` and `tcz-scan-sse` scans for an i486 (they were the Pentium II
-  before kit 21), `QEMU_RAM` is 96. A package whose programs need a
-  later CPU says so once: `TCZ_CPU = pentium2` (Go programs) or
+- Defaults that moved since the GitHub kit: `tcz-scan-sse` scans for an
+  i486 (it was the Pentium II before kit 21). A package whose programs
+  need a later CPU says so once: `TCZ_CPU = pentium2` (Go programs) or
   `i586`.
-- From a kit before 25 (vanilla-conquer-tcz, sdl2-tcz, crispy-doom-tcz
-  did this): the Dockerfile copies `kit/test-tools/xkeys.c` rather
-  than its own `test/xkeys.c` (and `.dockerignore` lets it in);
-  Xvesa starts with `guest/tcz-x.sh`'s `tcz_start_xvesa`, on a black
-  screen, so a test that told a picture by its size (Xvesa's grey
-  weave was 10 KB) compares with the empty screen instead
-  (`tcz_wait_for_picture`, or `tcz_wait_until_still` for a screen
-  drawn in steps); screenshots go to `$TCZ_ARTIFACTS`, not
-  `/mnt/sda/...`; `imlib2-bin` leaves `TEST_DEPS` (Xvesa's tree
-  brings it); `SOURCE_FILES` lists the downloads for the sources
-  archive ("A new release"), and `TEST_ALONE` where an extension should
-  load alone.
+- From a kit before 25: `SOURCE_FILES` lists the downloads for the sources
+  archive ("A new release").
 - A package that strips its own programs names its unstripped copies
   in `SYMBOLS` ("A new release"): `build/compile/symbols` (chawan,
   poppler, vanilla-conquer, crispy-doom, xournalpp, pcre2) or one file
@@ -1619,11 +1425,6 @@ To move a package to a newer kit:
   without publishing. `GITHUB_URL` publishes on GitHub too ("Pointers,
   and GitHub"), and `make release` writes pointers once either URL is
   set.
-- `TEST_DEPS` are checked against the mirror's `.md5.txt` and Tiny
-  Core's own list (`TC_REFERENCE`), not pinned: a package that pinned
-  its test's extensions by sha256 and moves them to `TEST_DEPS` trades
-  the pin for the tree. `IMAGE_TCZ` is the pinned way, without the
-  tree.
 - The build machine needs `zsync` (`tcz-companions`); `make
   host-setup` installs it.
 - `decisions.md` was renumbered in 0.2.0: a package's references to

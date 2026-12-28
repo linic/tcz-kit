@@ -6,19 +6,15 @@
 # Install what the kit needs on the build machine, on Debian or
 # Ubuntu (same package names on both), plus any EXTRA_PACKAGES a
 # package needs (gh adds golang-go, for example). Uses sudo unless
-# run as root. Run on Ubuntu 24.04; qemu-test installed the same QEMU
-# packages on Debian 13.
+# run as root. Run on Ubuntu 24.04; the same packages install on
+# Debian 13.
 #
 #   squashfs-tools   mksquashfs, unsquashfs: make and read a .tcz
 #   zsync            zsyncmake: the .tcz.zsync file
 #   binutils         strip, readelf, objdump
 #   curl             downloads (wget works too)
 #   unzip            source archives that come as .zip
-#   e2fsprogs        mke2fs, debugfs: the QEMU disk image, no root
-#   cpio             the initramfs overlay for QEMU
-#   qemu-system-x86  qemu-system-i386: emulates a whole PC
-#   qemu-user        qemu-i386: runs one 32-bit program on an
-#                    emulated CPU, without booting anything
+#   cpio             reads core.gz (tcz-scan-deps)
 #   ShellCheck       make lint (the package is named shellcheck)
 #   pipx             installs the REUSE tool, below
 #
@@ -31,7 +27,7 @@
 # need (tcz-docker-export): Debian's docker.io and Docker's own
 # docker-ce conflict, and only you know which one you use. Install it
 # yourself, or add docker.io to the package's HOST_PACKAGES if that's
-# the one.
+# the one. Nor what a package's own tests need: HOST_PACKAGES too.
 #
 # usage: tcz-host-setup [EXTRA_PACKAGES...]
 ##################################################################
@@ -50,7 +46,7 @@ sudo=""
 
 $sudo apt-get update
 $sudo apt-get install -y squashfs-tools zsync binutils curl unzip \
-  e2fsprogs cpio qemu-system-x86 qemu-user shellcheck pipx "$@"
+  cpio shellcheck pipx "$@"
 
 # pipx says so and changes nothing when reuse is there already.
 pipx install reuse

@@ -270,7 +270,7 @@ expect "and the title says so" \
 plain "$work/i486/app.tcz.md"
 expect "at i486, the draft says: instructions an i486 doesn't have" \
   grep -qx "These files have instructions an i486 doesn't have:" "$plain"
-expect "and names QEMU's 486 in the example" grep -qF "on QEMU's 486 CPU." "$plain"
+expect "and asks for the machine in the example" grep -qF "on an i486 (NAME THE MACHINE OR THE EMULATOR)." "$plain"
 expect "at pentium2, the draft adds: so an i486 doesn't either" \
   grep -qF "so an i486" "$app_text"
 expect "the output names the level" \
@@ -323,10 +323,10 @@ if [ -n "$older" ]; then
 fi
 expect "the summary names them apart" grep -q "your packages' (LOCAL_DEP_DIRS), notes above, no draft: otherlib.tcz ownlib.tcz" "$work/own.out"
 expect "--package-dep: an extension only the test brings is labeled" \
-  grep -q "WARNING: testonly.tcz (only the test's: TEST_DEPS brings it, the package doesn't)" "$work/own.out"
+  grep -q "WARNING: testonly.tcz (only DEPS_SCAN_EXTRA brings it, the package doesn't)" "$work/own.out"
 expect "one the package's tree brings (through ownlib.tcz's .dep) isn't" \
   grep -q "WARNING: fromtree.tcz has instructions" "$work/own.out"
-expect "and the summary lists the test's" grep -q "only for the test (TEST_DEPS), not loaded by the package: testonly.tcz" "$work/own.out"
+expect "and the summary lists it" grep -q "only through DEPS_SCAN_EXTRA, not loaded by the package: testonly.tcz" "$work/own.out"
 expect "own extensions aren't counted with the official ones" \
   grep -q "2 of 2 extension(s) checked" "$work/own.out"
 

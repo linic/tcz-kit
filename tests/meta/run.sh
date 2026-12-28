@@ -4,7 +4,7 @@
 
 ##################################################################
 # Tests the kit's rules for meta extensions (docs/decisions.md, 10)
-# without QEMU: tcz-normalize --meta, tcz-squash, tcz-companions and
+# without loading one: tcz-normalize --meta, tcz-squash, tcz-companions and
 # tcz-check --meta on a meta extension's tree, and what each refuses:
 #
 #   - a file staged into a meta extension (tce-load would keep it

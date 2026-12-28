@@ -153,8 +153,8 @@ program needs the extensions that provide its libraries in its
 `.dep`. Even Tiny Core's own extensions get this wrong: in 17.x x86,
 `git.tcz` 2.52.0 needs `libpcre2-8.so.0` (version `PCRE2_10.47`, from
 `pcre21042.tcz`) but its `.dep` doesn't say so, and git can't start on
-a fresh system. The QEMU test checks every loaded file with `ldd`
-(see [testing-in-qemu.md](testing-in-qemu.md)).
+a fresh system. `ldd` on each program shows it, where the extension is
+loaded with only what its `.dep` brings.
 
 **Same squashfs settings as everyone else:**
 
@@ -293,9 +293,8 @@ How it behaves once published:
   updates each one by its own md5, and someone can load one of them
   without the meta extension. So each one's `.dep` must be complete on
   its own: the meta extension's `.dep` can hide a missing line, since
-  it loads the forgotten extension anyway. `TEST_ALONE` (writing a
-  package, section 5) tests one extension with only what its own
-  `.dep` brings.
+  it loads the forgotten extension anyway. Test each one alone, with
+  only what its own `.dep` brings (writing a package, section 5).
 - A meta extension with the official name of an extension it replaces
   (a replacement made of parts, writing a package, section 1) is a
   drop-in: an official extension whose `.dep` names it loads all the

@@ -19,8 +19,7 @@ package loads.
 Xvesa, Tiny Core's default X server, has BIG-REQUESTS, DAMAGE,
 MIT-SHM, RANDR, RENDER, SHAPE, SYNC, XFIXES and XTEST. It has no GLX
 and no XKEYBOARD: a program or library that needs either doesn't work
-on it. Its `-br` gives a black background instead of X's grey weave
-(`guest/tcz-x.sh` uses it). On a bare Xvesa, with no window manager,
+on it. Its `-br` gives a black background instead of X's grey weave. On a bare Xvesa, with no window manager,
 Xprogs' `stats` draws its window; `cpanel` drew nothing (not looked
 into).
 
@@ -34,13 +33,13 @@ into).
 | `bc.tcz` | Needs `readline.tcz`, and has no `.dep` | decisions.md, 27 |
 | `python3.14.tcz` | `pyexpat` needs `expat2.tcz`, in neither its `.dep` nor its tree. So do `_zstd` (`libzstd.tcz`) and `_tkinter` (`tk8.6.tcz`, `tcl8.6.tcz`, optional) | libgl-xlib-tcz's build image loads `expat2` too |
 | `SDL-dev.tcz` | 17.x has no `SDL_image.tcz`: SDL_image 1.2 is `SDL-dev`'s static `libSDL_image.a`, which opens `libpng.so.3`, `libjpeg.so.62` and `libtiff.so.3` with `dlopen` when it loads an image. Of those, 17.x has `libpng.so.3` only in `gimp1.tcz` | ultimatestunts links SDL_image statically |
-| `xdotool.tcz` | Segfaults on Xvesa | the kit's `test-tools/xkeys.c` sends keys with Xlib's `XSendEvent`, which needs no extension (from ultimate-stunts-tcz and crispy-doom-tcz) |
+| `xdotool.tcz` | Segfaults on Xvesa | a small program that sends keys with Xlib's `XSendEvent`, which needs no X extension |
 | `mesa-demos.tcz` | Some programs (`array`, `bezier`, `vsraytrace`, `winpos`, ...) need `libglapi.so.0`, which 17.x's Mesa 25 no longer has, and `libXdamage.so.1`, which isn't in its tree | nothing: `glxinfo` and `glxgears` need neither |
 | `SDL2.tcz` | Compiled with `-msse` (SDL's configure adds it to every file, with `-mfpmath=387`): 156 `cvttss2si` and 139 `movss`. Stops with "Illegal instruction" on a Pentium II as soon as a program draws (`SDL_RenderCopy`) | sdl2-tcz's replacement: Tiny Core's `compile_sdl2` plus `--disable-assembly` |
 | `SDL2.tcz` | No `.dep`: it loads libX11, libXext, libasound, libpulse... with `dlopen`. Not a gap (KMSDRM needs no X), but a program that needs X names them itself | crispy-doom-tcz's `.dep` names `libX11.tcz` and `libXext.tcz` |
 | `sdl2_mixer.tcz` | dr_flac's `cpuid` (its FLAC decoder) has no EFLAGS.ID test before it, and it asks for leaf 0x80000001 without checking that the CPU has it: on a 486 without CPUID, "Illegal instruction" at the first FLAC file. Its 22 `lzcnt` are behind that check (read in SDL2_mixer 2.6.2's `src/codecs/dr_libs/dr_flac.h` by crispy-doom-tcz's session; the library has no `pushf`/`popf` at all) | nothing: Crispy Doom opens no FLAC file unless given a music pack in FLAC |
 | `sdl2_mixer-dev.tcz` | `.dep` names `opusfile-dev.tcz`, which 17.x doesn't have; its tree (through `mpg123-dev`, `pulseaudio-dev`) is 205 extensions, `gtk3-dev` among them | loaded without its `.dep` (`IMAGE_TCZ`): its `SDL2_mixer.pc` needs only `sdl2` |
-| `alsa.tcz` | Can't open ALSA's `default` device, nor `amixer`'s or `alsamixer`'s default control: its `alsa.conf` loads `cards/aliases.conf`, which only `alsa-config.tcz` has ("cannot stat file/directory /usr/local/etc/alsa/cards/aliases.conf", then "Unknown PCM cards.pcm.default", "Invalid CTL sysdefault:0"). Its `.info` says that from tc-5.x on, loading it is sufficient to initialise sound. `hw:0` and `plughw:0,0` work. The fix: `alsa-config.tcz` in its `.dep`, or `cards/aliases.conf` in it (tidepool-tcz; seen again on the kit's example, QEMU's AC97) | play on `plughw:0,0`, or load `alsa-config.tcz` too |
+| `alsa.tcz` | Can't open ALSA's `default` device, nor `amixer`'s or `alsamixer`'s default control: its `alsa.conf` loads `cards/aliases.conf`, which only `alsa-config.tcz` has ("cannot stat file/directory /usr/local/etc/alsa/cards/aliases.conf", then "Unknown PCM cards.pcm.default", "Invalid CTL sysdefault:0"). Its `.info` says that from tc-5.x on, loading it is sufficient to initialise sound. `hw:0` and `plughw:0,0` work. The fix: `alsa-config.tcz` in its `.dep`, or `cards/aliases.conf` in it (tidepool-tcz, on an emulated AC97) | play on `plughw:0,0`, or load `alsa-config.tcz` too |
 | `alsa.tcz` | `alsaloop` needs `libsamplerate.so.0` (`libsamplerate.tcz`), in neither its `.dep` nor its tree (tidepool-tcz's `deps-scan`, December 20, 2026) | nothing: a test that doesn't run `alsaloop` isn't affected |
 | `git.tcz` | 2.52.0: every git program needs `libpcre2-8.so.0` (its `compile_git` passes `--with-libpcre2`), and its `.dep` names `curl.tcz` and `expat2.tcz`, not `pcre21042.tcz` (checked again December 20, 2026) | git-tcz's `git.tcz` lists it; gh-tcz and glab-tcz add `pcre21042.tcz` to their own `.dep` |
 | `libzip-dev.tcz` | Doesn't match its own `.md5.txt` on the mirrors (e1a6332f... against 6de78947..., December 8 and 20, 2026) | xournalpp-tcz loads it through `IMAGE_TCZ`, pinned by sha256 |

@@ -12,13 +12,14 @@
 #   - Read but not set (a Makefile written for the old kit,
 #     "$(TCZ_MIRROR)/NAME.tcz"): make stops where it reads it, naming
 #     what replaces it. Never read: nothing.
-#   - TCZ_CPU: QEMU_CPU's default and TCZ_SCAN_SSE's --cpu follow it;
-#     QEMU_CPU set by the package wins; an unknown CPU stops make.
+#   - TCZ_CPU: TCZ_SCAN_SSE's --cpu follows it; an unknown CPU stops
+#     make.
 #   - TCZ_REFERENCE: Tiny Core's own site's tcz directory, exported;
 #     empty with TC_REFERENCE empty.
 #   - POINTER_TARGET follows TCZ_CPU (tinycore for an i486,
 #     tinycore-CPU otherwise), and a package's own wins.
-#   - TEST_LOAD: yes by default, no taken, anything else stops make.
+#   - RELEASE_TESTS: a release stops, before anything is built, when
+#     it isn't set, and when it names what isn't a .PHONY target.
 #
 # "make check" runs it.
 #
@@ -66,13 +67,11 @@ VERSION = 1.0
 include $KIT_DIR/tcz.mk
 
 show-cpu:
-	@echo "\$(QEMU_CPU) \$(lastword \$(TCZ_SCAN_SSE))"
+	@echo "\$(lastword \$(TCZ_SCAN_SSE))"
 show-reference:
 	@echo "[\$\$TCZ_REFERENCE]"
 show-target:
 	@echo "\$(POINTER_TARGET)"
-show-load:
-	@echo "\$(TEST_LOAD)"
 uses-old-mirror:
 	@echo "\$(TCZ_MIRROR)/foo.tcz"
 plain:
@@ -105,14 +104,9 @@ run never-read '' plain
 expect "never read: nothing said" [ "$(cat "$work/never-read.out")" = plain ]
 
 run cpu-default '' show-cpu
-expect "TCZ_CPU's default: QEMU's 486, the scan at i486" [ "$(cat "$work/cpu-default.out")" = "486 i486" ]
+expect "TCZ_CPU's default: the scan at i486" [ "$(cat "$work/cpu-default.out")" = i486 ]
 run cpu-p2 'TCZ_CPU = pentium2' show-cpu
-expect "TCZ_CPU = pentium2: QEMU's pentium2, the scan at pentium2" [ "$(cat "$work/cpu-p2.out")" = "pentium2 pentium2" ]
-run cpu-i586 'TCZ_CPU = i586' show-cpu
-expect "TCZ_CPU = i586: QEMU's pentium" [ "$(cat "$work/cpu-i586.out")" = "pentium i586" ]
-run cpu-own 'TCZ_CPU = pentium2
-QEMU_CPU = 486' show-cpu
-expect "a package's own QEMU_CPU wins" [ "$(cat "$work/cpu-own.out")" = "486 pentium2" ]
+expect "TCZ_CPU = pentium2: the scan at pentium2" [ "$(cat "$work/cpu-p2.out")" = pentium2 ]
 run cpu-bad 'TCZ_CPU = k6' plain
 expect "an unknown TCZ_CPU stops make" [ "$run_status" -ne 0 ]
 expect "naming the three" grep -q 'the CPU is i486, i586 or pentium2' "$work/cpu-bad.out"
@@ -132,12 +126,29 @@ expect "TCZ_CPU = i586: POINTER_TARGET tinycore-i586" [ "$(cat "$work/target-i58
 run target-own 'TCZ_CPU = pentium2
 POINTER_TARGET = millicore32' show-target
 expect "a package's own POINTER_TARGET wins" [ "$(cat "$work/target-own.out")" = millicore32 ]
-run load-default '' show-load
-expect "TEST_LOAD's default: yes" [ "$(cat "$work/load-default.out")" = yes ]
-run load-no 'TEST_LOAD = no' show-load
-expect "TEST_LOAD = no is taken" [ "$(cat "$work/load-no.out")" = no ]
-run load-bad 'TEST_LOAD = later' plain
-expect "TEST_LOAD = later stops make" [ "$run_status" -ne 0 ]
-expect "saying it's yes or no" grep -q 'TEST_LOAD is yes or no, not "later"' "$work/load-bad.out"
+
+# Plain make is the kit's "all", also when a package's own file comes
+# after tcz.mk.
+printf '\n' > "$pkg/config.mk"
+expect "plain make is make all" \
+  grep -qx '.DEFAULT_GOAL := all' <<GOAL
+$(make -C "$pkg" -pn 2> /dev/null | grep '^.DEFAULT_GOAL')
+GOAL
+
+# A test/ folder, as a package has: make would take it for "test".
+mkdir -p "$pkg/test"
+run tests-unset '' release
+expect "RELEASE_TESTS not set: make release stops" [ "$run_status" -ne 0 ]
+expect "and says to set it" grep -q "RELEASE_TESTS isn't set" "$work/tests-unset.out"
+run tests-folder 'RELEASE_TESTS = test' release
+expect "RELEASE_TESTS = test with only a folder test/: it stops" [ "$run_status" -ne 0 ]
+expect "and says why" grep -q "names test, which isn't a .PHONY target" "$work/tests-folder.out"
+expect "both before building anything" [ ! -e "$pkg/build" ]
+run tests-none 'RELEASE_TESTS = none' release-tests
+expect "RELEASE_TESTS = none is taken" [ "$run_status" -eq 0 ]
+printf '.PHONY: test\ntest:\n\t@echo tested\n' >> "$pkg/Makefile"
+run tests-target 'RELEASE_TESTS = test' release-tests
+expect "a .PHONY target that comes after tcz.mk is found" [ "$run_status" -eq 0 ]
+
 [ "$status" -eq 0 ] || die "some checks failed."
 say "all checks passed."

@@ -3,9 +3,8 @@
 
 # The smallest complete package: a shell script, its startup script
 # and its man page, as two extensions, and a meta extension that
-# brings both. "make" here builds, checks, tests in QEMU (twice: all
-# three, then tcz-kit-hello alone) and writes release/1.0/. The kit's
-# own "make check" runs it.
+# brings both. "make" here builds, checks and writes release/1.0/. The
+# kit's own "make check" runs it.
 #
 # A real package lives in its own repository, with the kit as a git
 # submodule in kit/ (see gh-tcz); this one finds the kit two
@@ -29,9 +28,11 @@ stage: ## Lay out the files of both extensions in build/stage/
 	install -D -m 644 files/tcz-kit-hello.1 $(STAGE_DIR)/tcz-kit-hello-doc/usr/local/share/man/man1/tcz-kit-hello.1
 	install -D -m 644 $(TCZ_KIT)/LICENSE $(STAGE_DIR)/tcz-kit-hello-doc/usr/local/share/doc/tcz-kit-hello/LICENSE
 
-# For the test only (TEST_FILES): what tcz-kit-hello should print once
-# its startup script has run.
-$(BUILD_DIR)/expected-greeting: files/startup-script
-	mkdir -p $(BUILD_DIR)
-	sed -n "s/.*echo 'greeting=\(.*\)'.*/\1 from tcz-kit-hello/p" $< > $@
-	test -s $@
+# The test, config.mk's RELEASE_TESTS. It starts from "check", which
+# has made the .tcz files and their companions in $(OUT_DIR).
+.PHONY: look-inside
+look-inside: check ## Unpack tcz-kit-hello.tcz, and see that its start-up script gives the greeting
+	rm -rf $(BUILD_DIR)/inside
+	unsquashfs -no-progress -d $(BUILD_DIR)/inside $(OUT_DIR)/tcz-kit-hello.tcz > /dev/null
+	grep -q 'greeting=' $(BUILD_DIR)/inside/usr/local/tce.installed/tcz-kit-hello
+	@echo "look-inside: ok"

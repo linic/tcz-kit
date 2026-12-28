@@ -4,7 +4,8 @@
 
 ##################################################################
 # Download the official Tiny Core kernel (vmlinuz) and root
-# filesystem (core.gz) of one release, for tcz-qemu.
+# filesystem (core.gz) of one release: what the package's extensions
+# are loaded on. tcz-scan-deps reads core.gz, and a test can boot both.
 #
 # BASES is one argument: Tiny Core's mirrors, separated by spaces, in
 # the order to try them (tcz.mk's TC_BASES: TC_MIRRORS, the HTTPS
@@ -30,7 +31,7 @@
 # against a first download that was already tampered with.
 #
 # Only 32-bit x86 is supported: x86_64 names its files vmlinuz64
-# and corepure64.gz, and tcz-qemu runs qemu-system-i386.
+# and corepure64.gz, and has other extensions.
 #
 # usage: tcz-get-tinycore RELEASE ARCH DEST_DIR KERNEL_SHA256 CORE_SHA256 BASES
 #   example: tcz-get-tinycore 17.1 x86 cache/tinycore-17.1-x86 ca30... 59b6... \

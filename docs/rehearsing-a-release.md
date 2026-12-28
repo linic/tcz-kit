@@ -41,7 +41,7 @@ git init -q --bare "$R/$P.git"
 git push -q "$R/$P.git" HEAD:main
 ```
 
-The release: plain `make`, which tests in QEMU and writes
+The release: plain `make`, which runs the package's tests and writes
 `release/VERSION/`. Then:
 
 ```sh

@@ -4,14 +4,14 @@
 
 ##################################################################
 # Download the kernel and root filesystem of a system made like Tiny
-# Core but not Tiny Core's own (millicore, unofficial-microcore), for
-# tcz-qemu: the same two files tcz-get-tinycore gets for the official
+# Core but not Tiny Core's own (millicore, unofficial-microcore): the
+# same two files tcz-get-tinycore gets for the official
 # release, from a list of pinned downloads instead of Tiny Core's
 # mirrors.
 #
-# Why: a package for another kernel, such as module extensions for
-# millicore's 7.3.9-millicore, can only be tested on that kernel.
-# Modules load only into the kernel they were built for.
+# Why: modules load only into the kernel they were built for, so a
+# package of module extensions for millicore's 7.3.9-millicore has to
+# be checked against that system, and tested on it.
 #
 # SOURCES is a file of "FILE SHA256 URL [MIRROR...]" lines, the format
 # of core-kit's sources.txt (tcz-fetch tries the URLs in order and
@@ -25,8 +25,8 @@
 # the root filesystem, in the order given: Linux unpacks several
 # gzipped cpio archives one after the other (Tiny Core's own boot
 # loader passes rootfs.gz and modules.gz the same way), so DEST_DIR's
-# core.gz is the pieces put end to end, which tcz-qemu boots like
-# Tiny Core's core.gz. A URL can be a file:// one, for files built on
+# core.gz is the pieces put end to end, which boots like Tiny Core's
+# core.gz. A URL can be a file:// one, for files built on
 # this machine.
 #
 # usage: tcz-get-boot SOURCES DEST_DIR

@@ -99,7 +99,7 @@ if command -v git > /dev/null 2>&1 && git rev-parse --is-inside-work-tree > /dev
   mode=git
 elif [ -f tcz-sources.txt ]; then
   grep -qxF "$FILES" tcz-sources.txt \
-    || die "$(pwd) has no git, and its tcz-sources.txt doesn't list its files: an older tcz-kit made that archive. make qemu-test builds and tests the package without this step."
+    || die "$(pwd) has no git, and its tcz-sources.txt doesn't list its files: an older tcz-kit made that archive. make check builds and checks the package without this step."
   mode=archive
 else
   die "$(pwd) isn't in a git working copy, nor an unpacked sources archive (no tcz-sources.txt): the archive holds what git tracks."
