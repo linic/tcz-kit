@@ -8,8 +8,8 @@
 #
 # TC_IMAGE: the image to compile in, by digest, for a Dockerfile that
 # says "ARG TC_IMAGE" then "FROM ${TC_IMAGE}": docker-unofficial-
-# microcore's 17.1-x86, Tiny Core 17.1's programs at 17.1's versions,
-# rebuilt from source (published December 2026).
+# microcore's 17.1-1-x86, Tiny Core 17.1's programs at 17.1's
+# versions, rebuilt from source.
 # KIT_TC_IMAGE keeps the kit's choice, so that compare-bases can say
 # when a package's config.mk pins another (crispy-doom-tcz and
 # vanilla-conquer-tcz pinned tcl-core-x86 there, which would have
@@ -18,20 +18,17 @@ KIT_TC_IMAGE := linichotmailca/unofficial-microcore:17.1-1-x86@sha256:ddbff32e7c
 TC_IMAGE ?= $(KIT_TC_IMAGE)
 
 # TC_IMAGE_CHECK: the image "make compare-bases" compiles in a second
-# time, to compare: Tiny Core 17.1's own binaries. Today that is
-# docker-tcl-core-x86's 17.1-x86 as it was made before; its place is
-# the remade docker-tcl-core-x86 (the same files as unofficial-
-# microcore's image, with Tiny Core's own rootfs.gz), once published.
-# Empty: compare-bases says it has nothing to compare with.
+# time, to compare: docker-tcl-core-x86's 17.1-x86, Tiny Core 17.1's
+# own binaries. It is made the same way as unofficial-microcore's
+# image, from Tiny Core's own rootfs.gz. Empty: compare-bases says it
+# has nothing to compare with.
 TC_IMAGE_CHECK ?= linichotmailca/tcl-core-x86:17.1-x86@sha256:834481cb9178e9cbf7117495e476e998aefa74dedbf9586b9cb833fcec7b3aa8
 
 # The platform each image is labelled with, for "docker build
-# --platform". Empty: no --platform. docker-unofficial-microcore's
-# images are labelled linux/386 (without --platform BuildKit warns
-# InvalidBaseImagePlatform). The tcl-core-x86 image above is labelled
-# linux/amd64 though it holds 32-bit programs, and docker refuses
-# --platform linux/386 for it ("no match for platform in manifest"),
-# so its platform is empty; the remade one will be linux/386.
+# --platform": linux/386 for both images above. Without --platform,
+# BuildKit warns InvalidBaseImagePlatform. Another image needs its own
+# label here: docker refuses a platform that an image doesn't have
+# ("no match for platform in manifest"). Empty: no --platform.
 TC_IMAGE_PLATFORM       ?= linux/386
 TC_IMAGE_CHECK_PLATFORM ?= linux/386
 

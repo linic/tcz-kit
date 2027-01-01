@@ -414,16 +414,15 @@ It picks `docker` or `sudo docker` by whether it can reach the daemon.
 Which image: `TC_IMAGE` (`lib/images.mk`), by digest, which a
 package's Dockerfile takes as `ARG TC_IMAGE` then `FROM ${TC_IMAGE}`,
 and `tcz-docker-export` passes: docker-unofficial-microcore's
-17.1-x86, Tiny Core 17.1's programs at 17.1's versions, rebuilt from
+17.1-1-x86, Tiny Core 17.1's programs at 17.1's versions, rebuilt from
 source, so an extension still links against what 17.1 users run. Not millicore's: its glibc 2.44 can give
 a program symbol versions that 17.1's 2.42 lacks.
 
 `make compare-bases`, which `make release` runs, compiles the package
 again in `TC_IMAGE_CHECK` (`BUILD_DIR=build/check`), Tiny Core 17.1's
-own binaries (docker-tcl-core-x86's 17.1-x86, until it is remade from
-docker-unofficial-microcore's files and Tiny Core's own `rootfs.gz`),
-and compares the two builds' `.tcz` files by md5, then
-the staged trees of any that differ, file by file
+own binaries (docker-tcl-core-x86's 17.1-x86, made from Tiny Core's
+own `rootfs.gz`), and compares the two builds' `.tcz` files by md5,
+then the staged trees of any that differ, file by file
 (`tcz-compare-builds`). Both images are made the same way and load
 the same official extensions (the compiler, binutils, headers), so
 what differs between them is the binaries in their `rootfs.gz`: Tiny
@@ -434,18 +433,14 @@ the rest. Two compiles that agree show the rebuilt libraries changed
 nothing in the package; a difference is a finding about
 unofficial-microcore, once both compiles are known to have loaded the
 same extensions (`tce-load -wi` takes what the mirror has that minute;
-`IMAGE_TCZ` pins them). Until the remade image is published, the two
-images are also made differently (the older one by innovarew's
-method); building two small C programs in docker-unofficial-
-microcore's files with Tiny Core's own `rootfs.gz` gave the same bytes
-as in the older image, so how an image is made changed nothing there.
+`IMAGE_TCZ` pins them).
 
-`TC_IMAGE_PLATFORM` is passed as `docker build --platform`:
-docker-unofficial-microcore's images are labelled `linux/386`, and
-without `--platform` BuildKit warns `InvalidBaseImagePlatform`. The
-older tcl-core-x86 image is labelled `linux/amd64` though its programs
-are 32-bit, and docker refuses `--platform linux/386` for it, so
-`TC_IMAGE_CHECK_PLATFORM` is empty until it is remade.
+`TC_IMAGE_PLATFORM` is passed as `docker build --platform`, and
+`TC_IMAGE_CHECK_PLATFORM` for the second compile: both images are
+labelled `linux/386`, and without `--platform` BuildKit warns
+`InvalidBaseImagePlatform`. Each image has its own setting because
+docker refuses a platform that an image isn't labelled with, as
+`linux/386` for an image of 32-bit programs labelled `linux/amd64`.
 
 The costs: Docker on the build machine, and a script some packages
 don't need. A Dockerfile copies the kit files it needs from the

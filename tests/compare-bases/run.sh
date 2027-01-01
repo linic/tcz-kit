@@ -207,9 +207,9 @@ stage: \$(BUILD_DIR)/compiled/cmp-hello
 MAKE
   [ -n "${TC_IMAGE:-}" ] || die "TC_IMAGE is empty: run it with make compare-test (lib/images.mk sets it)."
   # The platform goes with its image: with TC_IMAGE_CHECK set, its own
-  # TC_IMAGE_CHECK_PLATFORM, even when empty (tcl-core-x86 is labelled
-  # amd64, and --platform linux/386 finds nothing in it); with no check
-  # image, the test compiles twice in TC_IMAGE, with TC_IMAGE_PLATFORM.
+  # TC_IMAGE_CHECK_PLATFORM, even when empty (docker refuses a platform
+  # that an image isn't labelled with); with no check image, the test
+  # compiles twice in TC_IMAGE, with TC_IMAGE_PLATFORM.
   if [ -n "${TC_IMAGE_CHECK:-}" ]; then
     check_image=$TC_IMAGE_CHECK
     check_platform=${TC_IMAGE_CHECK_PLATFORM:-}

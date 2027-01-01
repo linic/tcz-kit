@@ -185,9 +185,9 @@ Set them in the package's `config.mk`, or on the command line
 | `DOCKER_BUILD_FLAGS` | none | more `docker build` options, e.g. `--no-cache` |
 | `CRATES_URL` | `https://static.crates.io/crates` | where `tcz-crates fetch` downloads a Rust program's crates |
 | `DEPS_SCAN_CPU` | `i486` | the CPU `deps-scan` checks dependencies for (`i486`, `i586` or `pentium2`); empty skips the whole scan |
-| `TC_IMAGE` | unofficial-microcore's 17.1-x86, by digest (`lib/images.mk`) | the 32-bit Tiny Core image a Dockerfile with `ARG TC_IMAGE` compiles in (`tcz-docker-export`) |
+| `TC_IMAGE` | unofficial-microcore's 17.1-1-x86, by digest (`lib/images.mk`) | the 32-bit Tiny Core image a Dockerfile with `ARG TC_IMAGE` compiles in (`tcz-docker-export`) |
 | `TC_IMAGE_CHECK` | tcl-core-x86's 17.1-x86, by digest | the image `make compare-bases` compiles in again, Tiny Core's own binaries, to compare (empty: it says it skipped) |
-| `TC_IMAGE_PLATFORM` | `linux/386` | `docker build --platform` for `TC_IMAGE`; `TC_IMAGE_CHECK_PLATFORM` (empty: the older tcl-core-x86 is labelled amd64) for the other |
+| `TC_IMAGE_PLATFORM` | `linux/386` | `docker build --platform` for `TC_IMAGE`, the platform the image is labelled with (empty: no `--platform`); `TC_IMAGE_CHECK_PLATFORM`, `linux/386` too, for `TC_IMAGE_CHECK` |
 | `SYMBOLS` | none | a package's own unstripped copies, files or directories laid out any way, when it strips its programs itself (`build/compile/symbols`, `build/compile/foo.symbols`); `SYMBOLS_DIR`, 0.2.1's name, still works |
 | `KEEP_SYMBOLS` | `yes` | `no`: no symbols archive in the release |
 | `PROJECT_URL` | none | for `make push` and `make publish`: the package's GitLab project, `https://gitlab.com/GROUP/NAME-tcz` |
