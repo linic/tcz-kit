@@ -45,7 +45,12 @@
 # md5s: a rebuild must not look like a new version. (Different
 # squashfs-tools versions may still lay out the image differently.)
 #
-# usage: tcz-squash ROOT OUTPUT.tcz EPOCH
+# A program that runs as root whoever starts it (setuid: an X server that
+# sets the video mode, sudo) is named after EPOCH, by its path in the
+# extension. It gets mode 4755 the same way, in the image only: no setuid
+# program is ever left in the build directory.
+#
+# usage: tcz-squash ROOT OUTPUT.tcz EPOCH [SETUID_PATH...]
 ##################################################################
 
 set -eu
@@ -54,10 +59,12 @@ KIT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=SCRIPTDIR/../lib/common.sh
 . "$KIT_DIR/lib/common.sh"
 
-[ $# -eq 3 ] || die "usage: tcz-squash ROOT OUTPUT.tcz EPOCH"
+[ $# -ge 3 ] || die "usage: tcz-squash ROOT OUTPUT.tcz EPOCH [SETUID_PATH...]"
 root=$1
 output=$2
 epoch=$3
+shift 3
+setuid=$*
 name=$(basename "$output" .tcz)
 need mksquashfs squashfs-tools
 
@@ -70,6 +77,13 @@ if [ -n "$(startup_scripts_of "$root")" ]; then
     -p "usr/local/tce.installed m 775 0 50" \
     -p "usr/local/tce.installed/$name m 775 0 50"
 fi
+for path in $setuid; do
+  if [ ! -f "$root/$path" ] || [ ! -x "$root/$path" ]; then
+    die "no program $path in $root to make setuid"
+  fi
+  set -- "$@" -pseudo-override -p "$path m 4755 0 0"
+  say "setuid root: $path"
+done
 
 mkdir -p "$(dirname "$output")"
 # mksquashfs 4.5 and newer also read SOURCE_DATE_EPOCH (tcz.mk exports

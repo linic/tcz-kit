@@ -133,6 +133,12 @@ file as root's in the image; nothing on disk changes.
 directory under a setgid directory (Tiny Core's `/home/tc` is one)
 makes every subdirectory setgid; `tcz-normalize` clears that bit.
 
+The one exception is a program that runs as root whoever starts it, such as
+an X server that sets the video mode. `SETUID_FILES` names it, and it has
+mode 4755 in the image only: a setuid program in the build directory would
+be one for every user of the build machine too. `tcz-check` refuses the bit
+anywhere else.
+
 **One startup script, named after the extension.** If there's a
 `usr/local/tce.installed/`, it must hold exactly one file, `NAME`,
 and both must be root:staff (gid 50) with mode 775. `tcz-squash` sets

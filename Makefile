@@ -45,11 +45,11 @@ include lib/images.mk
 # Where "make push" sends the kit.
 include config.mk
 
-SCRIPTS = bin/* lib/common.sh tests/scan-sse/run.sh tests/scan-deps/run.sh tests/get-deps/run.sh tests/example-archive/run.sh tests/crates/run.sh tests/fetch/run.sh tests/sources/run.sh tests/meta/run.sh tests/git/run.sh tests/docker-export/run.sh tests/shared/run.sh tests/compare-bases/run.sh tests/push/run.sh tests/publish/run.sh tests/symbols/run.sh tests/settings/run.sh
+SCRIPTS = bin/* lib/common.sh tests/scan-sse/run.sh tests/scan-deps/run.sh tests/get-deps/run.sh tests/example-archive/run.sh tests/crates/run.sh tests/fetch/run.sh tests/sources/run.sh tests/meta/run.sh tests/setuid/run.sh tests/git/run.sh tests/docker-export/run.sh tests/shared/run.sh tests/compare-bases/run.sh tests/push/run.sh tests/publish/run.sh tests/symbols/run.sh tests/settings/run.sh
 
-.PHONY: check lint shared-test symbols-test settings-test scan-test report-test deps-test archive-test crates-test fetch-test git-test docker-export-test sources-test meta-test example compare-test push-test publish-test push host-setup clean
+.PHONY: check lint shared-test symbols-test settings-test scan-test report-test deps-test archive-test crates-test fetch-test git-test docker-export-test sources-test meta-test setuid-test example compare-test push-test publish-test push host-setup clean
 
-check: lint shared-test symbols-test settings-test scan-test report-test deps-test crates-test fetch-test git-test docker-export-test sources-test meta-test push-test example archive-test compare-test publish-test
+check: lint shared-test symbols-test settings-test scan-test report-test deps-test crates-test fetch-test git-test docker-export-test sources-test meta-test setuid-test push-test example archive-test compare-test publish-test
 
 # shellcheck, then the REUSE tool on the whole repository (the
 # example included), then the example's own lint.
@@ -97,6 +97,9 @@ sources-test:
 
 meta-test:
 	tests/meta/run.sh
+
+setuid-test:
+	tests/setuid/run.sh
 
 example:
 	$(MAKE) -C examples/hello clean all

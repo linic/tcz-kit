@@ -37,7 +37,10 @@
 # Every problem is listed before it exits, with status 1 if any.
 # Needs unsquashfs, readelf (binutils), md5sum, sha1sum, du, awk.
 #
-# usage: tcz-check [--meta] DIR NAME VERSION
+# SETUID_PATHs are the programs in the extension that run as root whoever
+# starts them: they have to have mode 4755, and nothing else may.
+#
+# usage: tcz-check [--meta] DIR NAME VERSION [SETUID_PATH...]
 ##################################################################
 
 set -eu
@@ -92,7 +95,8 @@ check_superblock()
 # The awk program prints every entry that breaks a rule.
 check_modes()
 {
-  wrong=$(unsquashfs -lln "$tcz" | awk -v name="$name" '
+  wrong=$(unsquashfs -lln "$tcz" | awk -v name="$name" -v setuid="$setuid" '
+    BEGIN { count = split(setuid, paths, " "); for (i = 1; i <= count; i++) is_setuid["/" paths[i]] = 1 }
     {
       path = ""
       for (i = 6; i <= NF; i++) if ($i ~ /^squashfs-root/) { path = $i; break }
@@ -111,6 +115,8 @@ check_modes()
         want = "drwxr-xr-x 0/0"
       } else if (type == "l") {
         want = "lrwxrwxrwx 0/0"
+      } else if (path in is_setuid) {
+        want = "-rwsr-xr-x 0/0"
       } else if (type == "-") {
         want = ($1 == "-rwxr-xr-x") ? "-rwxr-xr-x 0/0" : "-rw-r--r-- 0/0"
       } else {
@@ -123,7 +129,7 @@ check_modes()
     fail "owners or modes (root is 0, staff is 50):
 $wrong"
   else
-    ok "owners and modes: root:root, 755/644$(unsquashfs -l "$tcz" | grep -q 'tce.installed/' && echo ', startup script root:staff 775')"
+    ok "owners and modes: root:root, 755/644$(unsquashfs -l "$tcz" | grep -q 'tce.installed/' && echo ', startup script root:staff 775')${setuid:+, setuid root: $setuid}"
   fi
 }
 
@@ -307,10 +313,12 @@ if [ "${1:-}" = --meta ]; then
   meta=yes
   shift
 fi
-[ $# -eq 3 ] || die "usage: tcz-check [--meta] DIR NAME VERSION"
+[ $# -ge 3 ] || die "usage: tcz-check [--meta] DIR NAME VERSION [SETUID_PATH...]"
 dir=$1
 name=$2
 version=$3
+shift 3
+setuid=$*
 need unsquashfs squashfs-tools
 need readelf binutils
 cd "$dir"

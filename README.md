@@ -170,6 +170,7 @@ Set them in the package's `config.mk`, or on the command line
 | `EXTENSIONS` | `$(NAME)` | every extension the package makes, e.g. `gh gh-doc` |
 | `VERSIONED_NAMES` | none | extensions that also get `NAME-VERSION.tcz` |
 | `META_EXTENSIONS` | none | meta extensions among `EXTENSIONS`: nothing to stage, a `.dep` required |
+| `SETUID_FILES` | none | programs that run as root whoever starts them, by their paths in the extension (`usr/local/bin/Xvesa`): mode 4755, in the image only |
 | `RELEASE_TESTS` | (required for a release) | the package's make targets that must pass before a release, or `none`; set before `tcz.mk` is included |
 | `TC_RELEASE` | `17.1` | the official Tiny Core the package is for (with `TC_KERNEL_SHA256`, `TC_CORE_SHA256`) |
 | `TC_BOOT_SOURCES` | empty | another system instead (millicore): a file of pinned downloads, its kernel and root filesystem (`bin/tcz-get-boot`) |

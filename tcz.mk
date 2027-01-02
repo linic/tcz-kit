@@ -68,6 +68,15 @@ VERSIONED_NAMES ?=
 META_EXTENSIONS ?=
 $(foreach ext,$(META_EXTENSIONS),$(if $(filter $(ext),$(EXTENSIONS)),,$(error META_EXTENSIONS names $(ext), which isn't in EXTENSIONS)))
 
+# Programs that run as root whoever starts them (setuid), by their paths in
+# the extension: usr/local/bin/Xvesa. The staged file is an ordinary one:
+# tcz-squash gives it mode 4755 in the image, and tcz-check wants that of
+# these paths, and of no other. A mistake in such a program is a way to
+# become root, so a package says which ones are.
+SETUID_FILES ?=
+# Those of one extension, for a shell loop over $$ext.
+tcz_setuid = $$(for path in $(SETUID_FILES); do if [ -e "$(STAGE_DIR)/$$ext/$$path" ]; then echo "$$path"; fi; done)
+
 # The package's own make targets that must pass before a release, such
 # as one that loads the extensions in a running Tiny Core: "test". Each
 # starts from "make check", and has to be listed in .PHONY, or a folder
@@ -353,7 +362,7 @@ tcz: stage ## Apply Tiny Core's rules to the staged trees, squash each one
 	@for ext in $(EXTENSIONS); do \
 	  case " $(META_EXTENSIONS) " in *" $$ext "*) meta=--meta ;; *) meta= ;; esac; \
 	  $(TCZ_KIT)/bin/tcz-normalize $$meta $(if $(filter yes,$(KEEP_SYMBOLS)),--keep-symbols $(KIT_SYMBOLS_DIR)) $(STAGE_DIR)/$$ext $$ext && \
-	  $(TCZ_KIT)/bin/tcz-squash $(STAGE_DIR)/$$ext $(OUT_DIR)/$$ext.tcz $(SOURCE_DATE_EPOCH) \
+	  $(TCZ_KIT)/bin/tcz-squash $(STAGE_DIR)/$$ext $(OUT_DIR)/$$ext.tcz $(SOURCE_DATE_EPOCH) $(tcz_setuid) \
 	  || exit 1; \
 	done
 
@@ -369,7 +378,7 @@ companions: tcz ## Write .info .dep .list .md5.txt .zsync and SHA256SUMS
 check: lint companions ## Check every .tcz and its files against Tiny Core's rules, and the shell scripts
 	@for ext in $(EXTENSIONS); do \
 	  case " $(META_EXTENSIONS) " in *" $$ext "*) meta=--meta ;; *) meta= ;; esac; \
-	  $(TCZ_KIT)/bin/tcz-check $$meta $(OUT_DIR) $$ext $(VERSION) || exit 1; \
+	  $(TCZ_KIT)/bin/tcz-check $$meta $(OUT_DIR) $$ext $(VERSION) $(tcz_setuid) || exit 1; \
 	done
 
 tinycore: ## Download the official Tiny Core kernel and core.gz (or TC_BOOT_SOURCES's)
